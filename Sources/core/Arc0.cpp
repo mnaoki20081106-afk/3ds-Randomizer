@@ -245,6 +245,13 @@ bool Arc0::ReadRange(int index, uint64_t offset, void *buf, size_t size) const {
 bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
                  const std::function<void(uint64_t, uint64_t)> &progress, std::string &error) const {
     const size_t n = FileCount();
+    // 作業用の配列（大きさ・並び順・新しい位置: 1 ファイル約 17 バイト）と読み書きのバッファ 256KB
+    if (!Room(n * 17 + 256 * 1024)) {
+        char b[96];
+        std::snprintf(b, sizeof b, "書き出し: メモリが足りません（約 %u KB 必要）", unsigned((n * 17 + 256 * 1024) / 1024));
+        error = b;
+        return false;
+    }
     // 中身の決め方は 2 回聞く（数万ファイル分を配列で持つとメモリが足りないため）。original は「元のまま」か
     std::vector<uint32_t> sizes(n);
     std::vector<bool> original(n);

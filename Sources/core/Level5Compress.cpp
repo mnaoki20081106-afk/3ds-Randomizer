@@ -4,10 +4,11 @@
 
 namespace rnd {
 namespace {
-void Lz10(const uint8_t *d, size_t n, Bytes &out) {
+// out は size 分を先に確保してある。size を超えたら止める（倍々に取り直すとメモリが一時的に 3 倍要る）
+void Lz10(const uint8_t *d, size_t n, size_t size, Bytes &out) {
     size_t i = 4;
     int mask = 0, flags = 0;
-    while (i < n) {
+    while (i < n && out.size() < size) {
         if (mask == 0) { flags = d[i++]; mask = 0x80; }
         if ((flags & mask) == 0) {
             if (i + 1 > n) break;
@@ -18,20 +19,20 @@ void Lz10(const uint8_t *d, size_t n, Bytes &out) {
             i += 2;
             size_t disp = (v & 0xFFF) + 1;
             int count = (v >> 12) + 3;
-            for (int k = 0; k < count; k++)
+            for (int k = 0; k < count && out.size() < size; k++)
                 if (out.size() >= disp) out.push_back(out[out.size() - disp]);
         }
         mask >>= 1;
     }
 }
 
-void Rle(const uint8_t *d, size_t n, Bytes &out) {
+void Rle(const uint8_t *d, size_t n, size_t size, Bytes &out) {
     size_t pos = 1;
     uint32_t sz = d[pos] | (d[pos + 1] << 8) | (d[pos + 2] << 16);
     pos += 3;
     size_t read = 4;
     if (sz == 0) { pos++; read += 4; }
-    while (pos < n) {
+    while (pos < n && out.size() < size) {
         int flag = d[pos++];
         read++;
         bool run = (flag & 0x80) != 0;
@@ -40,19 +41,21 @@ void Rle(const uint8_t *d, size_t n, Bytes &out) {
             if (pos >= n) break;
             uint8_t b = d[pos++];
             read++;
+            if (out.size() + len > size) len = int(size - out.size());
             out.insert(out.end(), len, b);
             continue;
         }
         size_t take = len;
         if (read + take > n) take = n - read;
         read += take;
-        for (size_t k = 0; k < take && pos < n; k++) out.push_back(d[pos++]);
+        for (size_t k = 0; k < take && pos < n && out.size() < size; k++) out.push_back(d[pos++]);
     }
 }
 
 bool Huffman(const uint8_t *d, size_t n, int bitDepth, uint32_t size, Bytes &out) {
+    // 4 ビットのときも 2 倍の一時配列は作らず、out に直接まとめる
     size_t symbols = size_t(size) * 8 / bitDepth;
-    Bytes result(symbols);
+    out.assign(size, 0);
     size_t pos = 4;
     if (pos + 2 > n) return false;
     uint8_t treeSize = d[pos++];
@@ -75,12 +78,15 @@ bool Huffman(const uint8_t *d, size_t n, int bitDepth, uint32_t size, Bytes &out
         bool leaf = ((cur >> 5 >> dir) & 1) != 0;
         if (node - dir < 0 || size_t(node - dir) >= size_t(treeSize) * 2) return false;
         cur = tree[node - dir];
-        if (leaf) { result[o++] = uint8_t(cur); cur = root; node = 0; }
+        if (leaf) {
+            if (bitDepth == 8) out[o] = uint8_t(cur);
+            else out[o / 2] |= uint8_t((cur & 0xF) << (o % 2 ? 4 : 0));
+            o++;
+            cur = root;
+            node = 0;
+        }
         bit++;
     }
-    if (bitDepth == 8) { out = std::move(result); return true; }
-    out.resize(size);
-    for (uint32_t j = 0; j < size; j++) out[j] = uint8_t(result[2 * j] | (result[2 * j + 1] << 4));
     return true;
 }
 
@@ -97,16 +103,18 @@ bool Zlib(const uint8_t *d, size_t n, uint32_t size, Bytes &out) {
 } // namespace
 
 bool Level5Decompress(const uint8_t *d, size_t n, Bytes &out) {
-    out.clear();
+    Bytes().swap(out);   // 前の中身の領域も返す
     if (n < 4) return false;
     uint32_t size = (d[0] >> 3) | (d[1] << 5) | (d[2] << 13) | (uint32_t(d[3]) << 21);
     bool ok = true;
+    const int method = d[0] & 7;
+    if (method == 1 || method == 4) out.reserve(size);   // 最初に一度だけ確保する
     switch (d[0] & 7) {
     case 0: out.assign(d + 4, d + n); break;
-    case 1: Lz10(d, n, out); break;
+    case 1: Lz10(d, n, size, out); break;
     case 2: ok = Huffman(d, n, 4, size, out); break;
     case 3: ok = Huffman(d, n, 8, size, out); break;
-    case 4: Rle(d, n, out); break;
+    case 4: Rle(d, n, size, out); break;
     case 5: ok = Zlib(d, n, size, out); break;
     default: return false;
     }
