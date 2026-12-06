@@ -68,7 +68,7 @@ sh tools/ext/updater/build.sh
 ## クレジット
 
 - ランダム化の処理は YKWrandomizer（Tiniifan）と、その日本語版の exe を元にしています
-- 画面の描画（`Sources/ui/`）は Snackworld.3gx の editor/Ui から流用
+- 画面の描画（`Sources/ui/`）と CTRPF の内部ヘッダー（`ctrpf/include/`）は Snackworld.3gx から流用
 - 更新の仕組み（`Sources/Updater.cpp`・`tools/ext/updater/`・`Includes/RootCAs.hpp`）は [Snackworld.3gx](https://github.com/mnaoki20081106-afk/Snackworld.3gx) から流用
 - `Makefile`・`3gx.ld`・`lib/libcurl.a`・`Includes/curl/` は [salmarine469/ideaCTRPF](https://github.com/salmarine469/ideaCTRPF)（MIT License, Copyright (c) 2024 salmarine469）から流用
 - libcurl: curl license（https://curl.se/docs/copyright.html）

@@ -68,7 +68,8 @@ export OFILES	:=	$(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I $(CURDIR)/$(dir) ) \
 					$(foreach dir,$(LIBDIRS),-I $(dir)/include) \
 					$(foreach dir,$(LIBDIRS),-I $(dir)/include/freetype2) \
-					-I $(CURDIR)/$(BUILD)
+					-I $(CURDIR)/$(BUILD) \
+					-I $(CURDIR)/ctrpf/include
 
 export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L $(dir)/lib)
 
