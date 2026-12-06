@@ -21,6 +21,7 @@ using rnd::StatMode;
 namespace {
 constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォルダ
 constexpr const char *kLogFile = "random_log.txt";
+constexpr const char *kPluginDir = "/luma/plugins/0004000000155100";   // 3gx の置き場所
 constexpr u64 kBaseTitle = 0x0004000000155100ULL;
 constexpr u64 kUpdateTitle = 0x0004000E00155100ULL;
 constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
@@ -593,23 +594,28 @@ bool DoGenerate(std::string &error, std::string &report) {
     prog.Finish();
     // ランダム化の内容: 1 行ずつ書く（まとめた文字列を作らない）。表などはここで先に捨てる
     store.DropCache();
+    // fa と同じく libctru の SD 操作で書く（CTRPF の File とは混ぜない）
     {
-        File f;
-        if (File::Open(f, kLogFile, File::RWC | File::TRUNCATE) == File::OPResult::SUCCESS) {
-            const std::string head = std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n";
-            f.Write(head.data(), head.size());
+        const std::string logPath = std::string(kPluginDir) + "/" + kLogFile;
+        SdDelete(logPath);
+        Handle h;
+        if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, logPath.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
             static char chunk[4096];   // 小さく分けて書くと遅いので、4KB ずつまとめる（スタックには置かない）
             size_t used = 0;
-            r.WriteLog([&](const char *t) {
+            u64 pos = 0;
+            auto flush = [&]() { u32 w = 0; FSFILE_Write(h, &w, pos, chunk, u32(used), 0); pos += used; used = 0; };
+            auto put = [&](const char *t) {
                 for (size_t n = std::strlen(t); n > 0;) {
                     const size_t k = n < sizeof chunk - used ? n : sizeof chunk - used;
                     std::memcpy(chunk + used, t, k);
                     used += k; t += k; n -= k;
-                    if (used == sizeof chunk) { f.Write(chunk, used); used = 0; }
+                    if (used == sizeof chunk) flush();
                 }
-            });
-            if (used) f.Write(chunk, used);
-            f.Close();
+            };
+            put((std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n").c_str());
+            r.WriteLog(put);
+            if (used) flush();
+            FSFILE_Close(h);
         }
     }
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
@@ -750,9 +756,14 @@ bool Generate() {
         return false;
     }
     std::vector<std::string>().swap(g_trace);
-    MessageBox("fa を作りました", report + Utils::Format("\n空きメモリ: 今 %u KB / 生成中の最小 %u KB", unsigned(ui::FreeHeapBytes() >> 10),
-                                                    unsigned(g_minFree >> 10)))();
-    Reboot::AskAndReboot("ランダム化した fa を使うには、ゲームを起動し直します。\n（Luma の「ゲームのパッチ」が有効になっている必要があります）");
+    // 完了画面は自前の画面で 1 回だけ出す（CTRPF の MessageBox を続けて出していた所で固まったため）
+    const bool home = ui::UiMessage(Utils::Format("fa を作りました（シード %lu）\n空きメモリ: 今 %u KB / 最小 %u KB\nゲームを起動し直すと遊べます\nHOME メニューに戻りますか？",
+                                                  (unsigned long)g_opt.seed, unsigned(ui::FreeHeapBytes() >> 10), unsigned(g_minFree >> 10)),
+                                    true, true);
+    ui::ReleaseCanvasBuffers();
+    ui::RestoreMenuScreens();
+    (void)report;
+    if (home) Process::ReturnToHomeMenu();
     return true;
 }
 
