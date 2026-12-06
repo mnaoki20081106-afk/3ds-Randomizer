@@ -46,6 +46,8 @@ namespace App {
     bool Generate();
     // 生成した fa を消す（元のゲームに戻す）
     bool RemoveGenerated();
+    // 生成中に入れ替えられなかった fa を入れ替える（ゲームが fa を開く前、PatchProcess で呼ぶ）
+    void ApplyPendingFa();
 
     // メニューの項目
     void OpenScreenEntry(CTRPluginFramework::MenuEntry *entry);

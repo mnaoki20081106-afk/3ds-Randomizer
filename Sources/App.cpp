@@ -25,6 +25,7 @@ constexpr const char *kPluginDir = "/luma/plugins/0004000000155100";   // 3gx �
 constexpr u64 kBaseTitle = 0x0004000000155100ULL;
 // 更新データ: 0004000E00155100（RomFS は自分の RomFS の種類 5 で開く）
 constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
+constexpr const char *kReadySuffix = ".ready";   // .tmp を次の起動時に入れ替える印
 constexpr const char *kUpdateDir = "/luma/titles/0004000E00155100/romfs";
 constexpr const char *kFaName = "yw2_a.fa";
 
@@ -407,6 +408,8 @@ bool WriteFa(const rnd::Arc0 &arc, const std::function<rnd::Arc0Content(int)> &c
     }
     SdSink sink(h, buf, cap);
     bool ok = arc.Write(sink, content, [&](uint64_t d, uint64_t t) { prog.Bytes(d, t); }, error) && sink.Flush();
+    // 消せずに残っていた .tmp（ゲームが開いたままのもの）に上書きした時は、後ろの余りを切る
+    if (ok && R_FAILED(FSFILE_SetSize(h, sink.Written()))) { ok = false; error = "SD のファイルの大きさを直せません: " + tmp; }
     if (!ok && error.empty()) error = "SD への書き込みに失敗しました（空き容量を確認してください）";
     FSFILE_Close(h);
     if (!ok) SdDelete(tmp);
@@ -414,12 +417,29 @@ bool WriteFa(const rnd::Arc0 &arc, const std::function<rnd::Arc0Content(int)> &c
 }
 
 // .tmp を本当の名前にする
-bool FinishFa(const char *dir, std::string &error) {
-    const std::string path = Join(dir, kFaName), tmp = path + ".tmp";
-    if (R_FAILED(FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), g_sdmc, fsMakePath(PATH_ASCII, path.c_str())))) {
-        error = "名前を変えられません: " + tmp;
+// ゲームは起動時に開いた fa をずっと開いたままにするので、ゲーム中は名前を変えられないことがある。
+// その時は .tmp の横に「入れ替え待ち」の印を置き、次にゲームを起動した時（ゲームが fa を開く前）に入れ替える
+Result RenameSd(const std::string &from, const std::string &to) {
+    return FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, from.c_str()), g_sdmc, fsMakePath(PATH_ASCII, to.c_str()));
+}
+bool FinishFa(const char *dir, bool &pending, std::string &error) {
+    const std::string path = Join(dir, kFaName), tmp = path + ".tmp", mark = path + kReadySuffix;
+    pending = false;
+    SdDelete(mark);
+    Result r = RenameSd(tmp, path);
+    if (R_FAILED(r)) {
+        SdDelete(path);
+        r = RenameSd(tmp, path);
+    }
+    if (R_SUCCEEDED(r)) return true;
+    Trace(Utils::Format("  名前を変えられません (0x%08lX)。次の起動時に入れ替えます", (unsigned long)r));
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, mark.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+        error = Utils::Format("名前を変えられません (0x%08lX): ", (unsigned long)r) + tmp;
         return false;
     }
+    FSFILE_Close(h);
+    pending = true;
     return true;
 }
 
@@ -589,7 +609,8 @@ bool DoGenerate(std::string &error, std::string &report) {
     }
     bf.reset();
     if (bh) { FSFILE_Close(bh); bh = 0; }
-    if (!FinishFa(kBaseDir, error)) return false;
+    bool pending = false;
+    if (!FinishFa(kBaseDir, pending, error)) return false;
     SdDelete(updPath);   // 前の版が作った更新データ用の fa（Luma は読まない）は消す
     SdDelete(updTmp);
     Trace(diff ? "  前回の fa に差分を書きました" : "  fa を丸ごと書き出しました");
@@ -622,7 +643,8 @@ bool DoGenerate(std::string &error, std::string &report) {
         }
     }
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
-             (hasUpdate ? updPath + "\n" : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
+             (hasUpdate ? std::string("（更新データの中身入り）\n") : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
+             (pending ? "ゲームが今の fa を使っているので、次の起動時に入れ替えます\n" : "") +
              "ランダム化の内容: " + kLogFile;
     return true;
 }
@@ -770,6 +792,19 @@ bool Generate() {
     return true;
 }
 
+void ApplyPendingFa() {
+    fsInit();
+    if (OpenSd()) {
+        const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp", mark = path + kReadySuffix;
+        if (SdFileSize(mark) >= 0 && SdFileSize(tmp) > 0) {
+            SdDelete(path);
+            if (R_SUCCEEDED(RenameSd(tmp, path))) SdDelete(mark);
+        }
+        CloseSd();
+    }
+    fsExit();
+}
+
 bool RemoveGenerated() {
     if (!(MessageBox("生成した fa を消す", "SD の yw2_a.fa（本体・更新データ用）を消して、元のゲームに戻します。\nよろしいですか？",
                      DialogType::DialogYesNo))()) return false;
@@ -780,6 +815,7 @@ bool RemoveGenerated() {
             const std::string p = Join(dir, kFaName);
             if (SdFileSize(p) >= 0) { SdDelete(p); removed++; }
             SdDelete(p + ".tmp");
+            SdDelete(p + kReadySuffix);
         }
         CloseSd();
     }

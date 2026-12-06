@@ -22,7 +22,7 @@ namespace CTRPluginFramework {
 using namespace SW;
 
 // This function is called before main and before the game starts
-void PatchProcess(FwkSettings &settings) {}
+void PatchProcess(FwkSettings &settings) { App::ApplyPendingFa(); }
 
 // プロセス終了時
 void OnProcessEvent(Process::Event event) {
