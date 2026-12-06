@@ -42,8 +42,8 @@ static void InitMenu(PluginMenu &menu) {
 
     MenuFolder *test = new MenuFolder("テスト");
     *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
-                           "ゲームの RomFS から yw2_a.fa を探して、大きさ・先頭・読み込み速度を表示する。\n"
-                           "結果は romfs_test.txt にも保存する");
+                           "ゲームの RomFS から yw2_a.fa を探して、大きさ・先頭・読み込み速度を表示する");
+    *test += new MenuEntry("空きメモリを見る", nullptr, App::MemoryEntry, "プラグインが今使える空きメモリ（ヒープ）を表示する");
     *test += new MenuEntry("再起動テスト", nullptr, Reboot::TestEntry,
                            "確認ダイアログを出して、はいなら HOME メニューに戻る（fa を作った後に使う処理）");
     menu += test;

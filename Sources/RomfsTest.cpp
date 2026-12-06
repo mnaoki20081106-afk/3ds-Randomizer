@@ -1,7 +1,7 @@
 // RomFS 読み込みテスト
 // 自分の RomFS（ARCHIVE_ROMFS）と、タイトル ID 指定の本体・更新データの RomFS を fs:USER で直接開き、
 // RomFS（レベル3）のファイル表から yw2_a.fa を探して、大きさ・先頭・読み込み速度を調べる。
-// 結果は画面と romfs_test.txt（3gx と同じ場所）に出す。
+// 結果は画面に出す（SD には書かない）。
 #include "RomfsTest.hpp"
 #include <3ds.h>
 #include <cstring>
@@ -15,7 +15,6 @@ namespace {
 constexpr const char *kTargetName = "yw2_a.fa";
 constexpr const char *kLayeredFsPath = "/luma/titles/0004000000155100/romfs/yw2_a.fa";
 constexpr const char *kLayeredFsUpdatePath = "/luma/titles/0004000E00155100/romfs/yw2_a.fa";
-constexpr const char *kLogFile = "romfs_test.txt";
 constexpr u32 kSpeedBytes = 8 * 1024 * 1024;   // 速度を測る量
 constexpr u32 kChunk = 256 * 1024;
 
@@ -191,12 +190,7 @@ void Run(MenuEntry *) {
     Test(log);
     fsExit();
 
-    File f;
-    if (File::Open(f, kLogFile, File::RWC) == File::OPResult::SUCCESS) {
-        f.Write(log.c_str(), log.size());
-        f.Close();
-    }
-    MessageBox("RomFS 読み込みテスト", log + "\n（" + kLogFile + " にも保存しました）")();
+    MessageBox("RomFS 読み込みテスト", log)();
 }
 } // namespace RomfsTest
 } // namespace SW

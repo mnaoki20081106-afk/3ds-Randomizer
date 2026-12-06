@@ -20,7 +20,6 @@ using rnd::StatMode;
 namespace {
 constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォルダ
 constexpr const char *kLogFile = "random_log.txt";
-constexpr const char *kTraceFile = "generate_log.txt";   // 生成の途中経過（止まった時にどこまで進んだか分かるように）
 constexpr u64 kBaseTitle = 0x0004000000155100ULL;
 constexpr u64 kUpdateTitle = 0x0004000E00155100ULL;
 constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
@@ -30,16 +29,21 @@ constexpr const char *kFaName = "yw2_a.fa";
 Options g_opt;
 bool g_loaded = false;
 u64 g_traceStart = 0;
+// 生成の途中経過（SD には書かない。失敗した時に画面に出す）と、生成中の空きメモリの最小値
+std::vector<std::string> g_trace;
+size_t g_minFree = 0;
 
-// generate_log.txt に 1 行足す（毎回閉じるので、途中で止まってもそこまでは残る）
+size_t SampleFree() {
+    const size_t f = ui::FreeHeapBytes();
+    if (f < g_minFree) g_minFree = f;
+    return f;
+}
+
 void Trace(const std::string &line) {
-    File f;
-    if (File::Open(f, kTraceFile, File::WRITE | File::CREATE | File::APPEND) != File::OPResult::SUCCESS) return;
     const u32 ms = u32((svcGetSystemTick() - g_traceStart) / (SYSCLOCK_ARM11 / 1000));
-    const std::string s = Utils::Format("[%6lu.%03lu] (空き %4u KB) ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000),
-                                        unsigned(ui::FreeHeapBytes() >> 10)) + line + "\n";
-    f.Write(s.data(), s.size());
-    f.Close();
+    if (g_trace.size() >= 10) g_trace.erase(g_trace.begin());   // 最後の 10 行だけ
+    g_trace.push_back(Utils::Format("%lu.%01lus 空き%uKB ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000 / 100),
+                                    unsigned(SampleFree() >> 10)) + line);
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +308,7 @@ private:
         const u64 now = svcGetSystemTick();
         if (!force && now - _last < SYSCLOCK_ARM11 / 2) return;   // 0.5 秒に 1 回
         _last = now;
+        _free = SampleFree();
         const u32 sec = u32((now - _start) / SYSCLOCK_ARM11);
         const unsigned pct = unsigned(_overall / 10);
         // 残り時間: 書き出しが始まってからの速さで見積もる（時間のほとんどは書き出し）
@@ -324,6 +329,8 @@ private:
             top.Text(16, 74, ui::FitText(_step, 368), ui::pal::Text);
             if (_total) top.Text(16, 106, Utils::Format("%llu / %llu MB", _done >> 20, _total >> 20), ui::pal::Text);
             if (!left.empty()) top.Text(16, 128, left, ui::pal::TextDim);
+            top.Text(16, 160, Utils::Format("空きメモリ: %u KB（生成中の最小 %u KB）", unsigned(_free >> 10), unsigned(g_minFree >> 10)),
+                     ui::pal::TextDim);
             top.Text(16, 196, Utils::Format("経過 %u 分 %02u 秒", sec / 60, sec % 60), ui::pal::TextDim);
             top.Text(16, 216, "終わるまで電源を切ったり SD を抜いたりしないでください", ui::pal::TextDim);
             top.Present(OSD::GetTopScreen());
@@ -352,6 +359,7 @@ private:
     std::string _phase, _step;
     u64 _done = 0, _total = 0;
     int _lo = 0, _hi = 0, _sub = 0, _overall = 0, _decile = -1;
+    size_t _free = 0;
 };
 
 std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
@@ -587,10 +595,11 @@ bool Generate() {
         return false;
     }
     // 前回の途中経過を消して、最初から書く
-    File::Remove(kTraceFile);
     // 大きな確保の前に空きを確かめる。CTRPF 自身もメモリを使うので 192KB は残す（足りないとゲームごと落ちる）
     rnd::MemCheck() = [](size_t bytes) { return ui::HeapRoom(bytes + 192 * 1024); };
     g_traceStart = svcGetSystemTick();
+    g_trace.clear();
+    g_minFree = ui::FreeHeapBytes();
     Trace(std::string("生成開始 ") + PLUGIN_VERSION + Utils::Format(" シード %lu 空きメモリ %u KB", (unsigned long)g_opt.seed, unsigned(ui::FreeHeapBytes() >> 10)));
     Save();
     ui::ReleaseCanvasBuffers();   // 設定画面の絵のバッファ（150KB）を返してから始める
@@ -605,10 +614,15 @@ bool Generate() {
     ui::ReleaseCanvasBuffers();
     ui::RestoreMenuScreens();
     if (!ok) {
-        MessageBox("fa を作れませんでした", error + Utils::Format("\n\n（今の空きメモリ: %u KB / 詳しくは %s）", unsigned(ui::FreeHeapBytes() >> 10), kTraceFile))();
+        std::string detail = error + Utils::Format("\n\n空きメモリ: 今 %u KB / 生成中の最小 %u KB\n\n途中経過（最後の 10 行）:",
+                                                   unsigned(ui::FreeHeapBytes() >> 10), unsigned(g_minFree >> 10));
+        for (const std::string &l : g_trace) detail += "\n" + l;
+        std::vector<std::string>().swap(g_trace);
+        MessageBox("fa を作れませんでした", detail)();
         return false;
     }
-    MessageBox("fa を作りました", report)();
+    std::vector<std::string>().swap(g_trace);
+    MessageBox("fa を作りました", report + Utils::Format("\n生成中の最小空きメモリ: %u KB", unsigned(g_minFree >> 10)))();
     Reboot::AskAndReboot("ランダム化した fa を使うには、ゲームを起動し直します。\n（Luma の「ゲームのパッチ」が有効になっている必要があります）");
     return true;
 }
@@ -636,6 +650,10 @@ bool RemoveGenerated() {
 }
 
 void GenerateEntry(MenuEntry *) { Generate(); }
+void MemoryEntry(MenuEntry *) {
+    MessageBox("空きメモリ", Utils::Format("プラグインの空きメモリ: %u KB\n（生成中はここから fa の表などを読み込みます）",
+                                         unsigned(ui::FreeHeapBytes() >> 10)))();
+}
 void RemoveEntry(MenuEntry *) { RemoveGenerated(); }
 } // namespace App
 } // namespace SW

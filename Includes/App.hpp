@@ -51,5 +51,6 @@ namespace App {
     void OpenScreenEntry(CTRPluginFramework::MenuEntry *entry);
     void GenerateEntry(CTRPluginFramework::MenuEntry *entry);
     void RemoveEntry(CTRPluginFramework::MenuEntry *entry);
+    void MemoryEntry(CTRPluginFramework::MenuEntry *entry);
 } // namespace App
 } // namespace SW
