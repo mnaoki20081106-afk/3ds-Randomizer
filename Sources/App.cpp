@@ -20,6 +20,7 @@ using rnd::StatMode;
 namespace {
 constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォルダ
 constexpr const char *kLogFile = "random_log.txt";
+constexpr const char *kTraceFile = "generate_log.txt";   // 生成の途中経過（止まった時にどこまで進んだか分かるように）
 constexpr u64 kBaseTitle = 0x0004000000155100ULL;
 constexpr u64 kUpdateTitle = 0x0004000E00155100ULL;
 constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
@@ -28,6 +29,17 @@ constexpr const char *kFaName = "yw2_a.fa";
 
 Options g_opt;
 bool g_loaded = false;
+u64 g_traceStart = 0;
+
+// generate_log.txt に 1 行足す（毎回閉じるので、途中で止まってもそこまでは残る）
+void Trace(const std::string &line) {
+    File f;
+    if (File::Open(f, kTraceFile, File::WRITE | File::CREATE | File::APPEND) != File::OPResult::SUCCESS) return;
+    const u32 ms = u32((svcGetSystemTick() - g_traceStart) / (SYSCLOCK_ARM11 / 1000));
+    const std::string s = Utils::Format("[%6lu.%03lu] ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000)) + line + "\n";
+    f.Write(s.data(), s.size());
+    f.Close();
+}
 
 // ---------------------------------------------------------------------------
 // 設定の項目
@@ -262,10 +274,12 @@ Result OpenTitleRomfs(Handle &fh, u64 titleId, FS_MediaType media) {
 class Progress {
 public:
     Progress() : _start(svcGetSystemTick()) {}
-    void SetPhase(const std::string &p, int lo, int hi) { _phase = p; _lo = lo; _hi = hi; _sub = 0; }
+    void SetPhase(const std::string &p, int lo, int hi) { _phase = p; _lo = lo; _hi = hi; _sub = 0; Trace(p); }
     // 段階の中の 1 歩（ランダム化の各項目など。stepsInPhase 歩で hi に届く）
     void Step(const std::string &s, int stepsInPhase = 1) {
         _step = s;
+        _decile = -1;
+        Trace("  " + s);
         _done = _total = 0;
         _overall = _lo + (_hi - _lo) * (_sub < stepsInPhase ? _sub : stepsInPhase) / (stepsInPhase ? stepsInPhase : 1);
         _sub++;
@@ -274,7 +288,11 @@ public:
     void Bytes(u64 done, u64 total) {
         _done = done;
         _total = total;
-        if (total) _overall = _lo + int((_hi - _lo) * done / total);
+        if (total) {
+            _overall = _lo + int((_hi - _lo) * done / total);
+            const int dec = int(done * 10 / total);
+            if (dec != _decile) { _decile = dec; Trace(Utils::Format("  %d0%% (%llu MB)", dec, done >> 20)); }
+        }
         if (!_writeStart) _writeStart = svcGetSystemTick();
         Draw(false);
     }
@@ -332,7 +350,7 @@ private:
     u64 _start, _last = 0, _writeStart = 0;
     std::string _phase, _step;
     u64 _done = 0, _total = 0;
-    int _lo = 0, _hi = 0, _sub = 0, _overall = 0;
+    int _lo = 0, _hi = 0, _sub = 0, _overall = 0, _decile = -1;
 };
 
 std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
@@ -560,10 +578,15 @@ int GeneratedSizeMb() {
 bool Generate() {
     Opt();
     if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個 / 数分かかります\n作った後は再起動で遊べます\nよろしいですか？",
-                                     (unsigned long)g_opt.seed, ChangedCount()), true)) {
+                                     (unsigned long)g_opt.seed, ChangedCount()), true, true)) {
+        ui::UiMessage("生成をやめました");
         ui::RestoreMenuScreens();
         return false;
     }
+    // 前回の途中経過を消して、最初から書く
+    File::Remove(kTraceFile);
+    g_traceStart = svcGetSystemTick();
+    Trace(std::string("生成開始 ") + PLUGIN_VERSION + Utils::Format(" シード %lu 空きメモリ %u KB", (unsigned long)g_opt.seed, unsigned(ui::FreeHeapBytes() >> 10)));
     Save();
     fsInit();   // 参照カウント付き
     std::string error, report;
@@ -572,6 +595,7 @@ bool Generate() {
     else ok = DoGenerate(error, report);
     CloseSd();
     fsExit();
+    Trace(ok ? std::string("完了") : "失敗: " + error);
     ui::ReleaseCanvasBuffers();
     ui::RestoreMenuScreens();
     if (!ok) {

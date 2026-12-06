@@ -128,7 +128,8 @@ struct Redraw {
 };
 
 // Shows a message on the bottom screen in the editor style until A/B/tap. Yes/No when `question`.
-bool UiMessage(const std::string &text, bool question = false);
+// defaultYes: 最初から「はい」を選んでおく
+bool UiMessage(const std::string &text, bool question = false, bool defaultYes = false);
 
 // 全面に描いた後、CTRPF のメニュー画面（一時停止中のゲーム画面を暗くしたもの）に戻す
 void RestoreMenuScreens();

@@ -351,13 +351,13 @@ int MoveFocus(const std::vector<Rect> &rs, int cur, int dx, int dy)
     return best;
 }
 
-bool UiMessage(const std::string &text, bool question)
+bool UiMessage(const std::string &text, bool question, bool defaultYes)
 {
     Canvas c(320, 240);
     const Rect box{ 30, 60, 260, 120 };
     const Rect ok = question ? Rect{ 168, 146, 100, 22 } : Rect{ 110, 146, 100, 22 };
     const Rect no{ 52, 146, 100, 22 };
-    int focus = question ? 0 : 1;        // 0 = いいえ, 1 = はい / OK
+    int focus = question && !defaultYes ? 0 : 1;        // 0 = いいえ, 1 = はい / OK
     Redraw rd;
     for (;;) {
         const Input in = Input::Poll();
