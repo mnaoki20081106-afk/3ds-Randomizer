@@ -311,7 +311,7 @@ bool FileStore::WriteRange(const std::string &path, size_t offset, const void *d
         return true;
     };
     if (_base.Find(key) < 0) { error = "ファイルが fa にありません: " + key; return false; }
-    return put(_base, _baseOut) && (!_update || put(*_update, _updateOut));
+    return put(_base, _baseOut) && (!_update || !_updateOut || put(*_update, _updateOut));   // 更新データの fa を書かない時は本体だけ
 }
 
 // ---------------------------------------------------------------------------

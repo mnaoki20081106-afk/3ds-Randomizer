@@ -15,7 +15,7 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
    - 途中で失敗しても作業用の fa（`yw2_a.fa.tmp`）は残るので、次の生成は差分で済みます
 4. 終わったら「再起動しますか？」で「はい」→ HOME メニューからゲームを起動し直す
 
-- 作られるファイル: `/luma/titles/0004000000155100/romfs/yw2_a.fa`（更新データがあれば `/luma/titles/0004000E00155100/romfs/yw2_a.fa` も）
+- 作られるファイル: `/luma/titles/0004000000155100/romfs/yw2_a.fa` だけ（更新データの中身も入れてあります。Luma は本体・更新データの両方をこのフォルダから読みます。Luma の設定「Enable game patching」を ON にしてください）
 - ランダム化の内容は `/luma/plugins/0004000000155100/random_log.txt`、設定は同じ場所の `settings.txt`
 - Luma の設定で「Enable game patching」を有効にしておく必要があります
 - 元に戻すときはメニューの「生成した fa を消す（元に戻す）」

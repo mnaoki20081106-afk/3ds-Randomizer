@@ -523,13 +523,13 @@ bool DoGenerate(std::string &error, std::string &report) {
     auto openRw = [&](const std::string &path, Handle &h) {
         return R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0));
     };
-    Handle bh = 0, uh = 0;
+    Handle bh = 0;
     struct RwCloser {
-        Handle &a, &b;
-        ~RwCloser() { if (a) FSFILE_Close(a); if (b) FSFILE_Close(b); }
-    } rwCloser{bh, uh};
-    std::unique_ptr<SdRwFile> bf, uf;
-    rnd::OutFa ob, ou;
+        Handle &a;
+        ~RwCloser() { if (a) FSFILE_Close(a); }
+    } rwCloser{bh};
+    std::unique_ptr<SdRwFile> bf;
+    rnd::OutFa ob;
 
     // 差分: 前回の fa の表のファイルを入れ替える（大きいデータは書かない）
     bool diff = false;
@@ -554,23 +554,12 @@ bool DoGenerate(std::string &error, std::string &report) {
             if (bh) { FSFILE_Close(bh); bh = 0; }
         }
     }
-    // 差分の時も、更新データの fa は小さいので毎回丸ごと書く
-    if (diff && hasUpdate) {
-        const u64 freeB = SdFreeBytes() + u64(oldUpd > 0 ? oldUpd : 0);
-        if (freeB < updSize + (4u << 20)) { error = "SD の空きが足りません（更新データの fa の分）"; return false; }
-        const size_t cap = 16 * 1024;
-        std::vector<u8> buf(cap);
-        prog.SetPhase("3/4 書き出し（更新データ）", 500, 960);
-        prog.Step(updPath);
-        if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) return false;
-        if (!openRw(updTmp, uh)) { error = "書き出した fa（更新データ）を開けません"; return false; }
-        uf.reset(new SdRwFile(uh));
-        if (!ou.Open(*uf, *uf, update, error)) { error = "書き出した fa（更新データ）: " + error; return false; }
-    }
+    // 更新データの fa は SD に置かない。Luma の LayeredFS は rom: と patch:（更新データ）の両方を
+    // /luma/titles/0004000000155100/romfs/ に向けるので、本体の fa に更新データの中身を入れておけば両方に効く（元の exe と同じ）
 
     // 初回（または前回の fa が使えない時）: 元の fa を丸ごと書き出す
     if (!diff) {
-        const u64 need = baseSize + (hasUpdate ? updSize : 0) + (16u << 20);
+        const u64 need = baseSize + (16u << 20);
         const u64 freeB = SdFreeBytes() + u64(oldBase > 0 ? oldBase : 0) + u64(oldTmp > 0 ? oldTmp : 0) + u64(oldUpd > 0 ? oldUpd : 0);
         if (freeB < need) {
             error = Utils::Format("SD の空きが足りません\n必要: 約 %llu MB / 空き: 約 %llu MB", need >> 20, freeB >> 20);
@@ -580,43 +569,29 @@ bool DoGenerate(std::string &error, std::string &report) {
         if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
         std::vector<u8> buf(cap);
         const int end = 960;
-        const int mid = hasUpdate ? 100 + int((end - 100) * baseSize / (baseSize + updSize)) : end;
-        prog.SetPhase(hasUpdate ? "3/4 書き出し (1/2 本体・初回だけ)" : "3/4 書き出し（初回だけ）", 100, mid);
+        prog.SetPhase(hasUpdate ? "3/4 書き出し（初回だけ・更新データ入り）" : "3/4 書き出し（初回だけ）", 100, end);
         prog.Step(basePath);
         if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, kBaseDir, buf.data(), cap, prog, error)) return false;
-        if (hasUpdate) {
-            prog.SetPhase("3/4 書き出し (2/2 更新データ)", mid, end);
-            prog.Step(updPath);
-            if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) {
-                SdDelete(baseTmp);
-                return false;
-            }
-        }
-        if (!openRw(baseTmp, bh) || (hasUpdate && !openRw(updTmp, uh))) { error = "書き出した fa を開けません"; return false; }
+        if (!openRw(baseTmp, bh)) { error = "書き出した fa を開けません"; return false; }
         bf.reset(new SdRwFile(bh));
         if (!ob.Open(*bf, *bf, base, error)) { error = "書き出した fa: " + error; return false; }
-        if (hasUpdate) {
-            uf.reset(new SdRwFile(uh));
-            if (!ou.Open(*uf, *uf, update, error)) { error = "書き出した fa（更新データ）: " + error; return false; }
-        }
     }
 
     // 2 段目: 元の fa からマップ・ショップを 1 つずつ読み、作業用の fa にその場で書く。
     // 差分の時は、今回 OFF の項目も元に戻す（前回の結果を残さない）
-    prog.SetPhase("4/4 ランダム化（マップ・ショップ）", diff && !hasUpdate ? 500 : 960, 1000);
+    prog.SetPhase("4/4 ランダム化（マップ・ショップ）", diff ? 500 : 960, 1000);
     store.DropCache();
-    store.SetOutputs(&ob, hasUpdate ? &ou : nullptr);
+    store.SetOutputs(&ob, nullptr);
     if (!r.RunInPlace(store, diff, [&](const char *s) { prog.Step(s, 5); }, error)) {
         // 作業用の fa（.tmp）は残す。形は壊れていないので、次回は差分で短くやり直せる
         error += "\n（作業用の fa は残しました。次の生成は短時間で済みます）";
         return false;
     }
     bf.reset();
-    uf.reset();
     if (bh) { FSFILE_Close(bh); bh = 0; }
-    if (uh) { FSFILE_Close(uh); uh = 0; }
-    if (!FinishFa(kBaseDir, error) || (hasUpdate && !FinishFa(kUpdateDir, error))) return false;
-    if (!hasUpdate) SdDelete(updPath);   // 前に作った更新データ用が残っていると混ざるので消す
+    if (!FinishFa(kBaseDir, error)) return false;
+    SdDelete(updPath);   // 前の版が作った更新データ用の fa（Luma は読まない）は消す
+    SdDelete(updTmp);
     Trace(diff ? "  前回の fa に差分を書きました" : "  fa を丸ごと書き出しました");
 
     prog.Finish();

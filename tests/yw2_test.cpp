@@ -104,16 +104,13 @@ int main(int, char **argv) {
     // 本体だけの場合と、更新データありの場合（本体は差分、更新データは毎回丸ごと）の両方
     for (int withUpd = 0; withUpd < 2; withUpd++) {
         Arc0 *up = withUpd ? &update : nullptr;
-        auto stage2 = [&](FileStore &st, Yw2Randomizer &rr, const char *path, const char *upath, bool restore) {
-            if (up) {
-                FileSink out(upath);
-                if (!update.Write(out, [&](int i) { return st.ContentForUpdate(i); }, nullptr, err)) return false;
-            }
-            RwFile w(path), wu(upath);
-            OutFa of, ou;
-            if (!of.Open(w, w, base, err) || (up && !ou.Open(wu, wu, update, err))) return false;
+        // アプリと同じ: 更新データの fa は書かず、本体の fa（更新データの中身入り）だけ
+        auto stage2 = [&](FileStore &st, Yw2Randomizer &rr, const char *path, const char *, bool restore) {
+            RwFile w(path);
+            OutFa of;
+            if (!of.Open(w, w, base, err)) return false;
             st.DropCache();
-            st.SetOutputs(&of, up ? &ou : nullptr);
+            st.SetOutputs(&of, nullptr);
             return rr.RunInPlace(st, restore, nullptr, err);
         };
         auto full = [&](const Options &opt, const char *path, const char *upath) {
@@ -148,8 +145,14 @@ int main(int, char **argv) {
         if (!full(o, d1.c_str(), du.c_str())) { std::printf("NG full: %s\n", err.c_str()); return 1; }
         if (!diff(q, d1.c_str(), du.c_str())) { std::printf("NG diff: %s\n", err.c_str()); return 1; }
         if (!full(q, f1.c_str(), fu.c_str())) { std::printf("NG fresh: %s\n", err.c_str()); return 1; }
-        for (int k = 0; k < 1 + withUpd; k++) {
-            FileSource ds(k ? du.c_str() : d1.c_str()), fs(k ? fu.c_str() : f1.c_str());
+        if (withUpd) {   // 本体の fa に更新データの中身が入っている
+            FileSource ds(d1.c_str());
+            Arc0 da;
+            Bytes x, y;
+            CHECK(da.Open(ds, err) && ReadPath(da, "data/res/text/chara_text_ja.cfg.bin", x) && ReadPath(update, "data/res/text/chara_text_ja.cfg.bin", y) && x == y);
+        }
+        for (int k = 0; k < 1; k++) {
+            FileSource ds(d1.c_str()), fs(f1.c_str());
             Arc0 da, fa;
             CHECK(da.Open(ds, err) && fa.Open(fs, err));
             CHECK(da.FileCount() == fa.FileCount());
