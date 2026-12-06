@@ -174,37 +174,58 @@ size_t FileStore::SizeOf(const std::string &path) const {
     return i >= 0 ? arc->FileAt(i).size : 0;
 }
 
+// 書き換えたファイル（中身ごと / 一部だけ）を、本体・更新データの fa のファイル番号に結び付ける（最初の 1 回だけ）。
+// 全ファイルのパスを作るとメモリが足りないので、パスからは書き換えたものだけを引く
+void FileStore::PrepareWrite() {
+    if (_prepared) return;
+    _prepared = true;
+    auto add = [&](const std::string &key, const Bytes *memory, const Arc0Patches *patches) {
+        const Entry e{memory, patches};
+        const int bi = _base.Find(key);
+        if (bi < 0) return;   // 本体に無いものは元の exe でも触らない
+        _baseEntries[bi] = e;
+        if (_update) {
+            const int ui = _update->Find(key);
+            if (ui >= 0) _updateEntries[ui] = e;
+        }
+    };
+    for (const std::string &key : _changed) add(key, &_cache[key], nullptr);
+    for (const auto &p : _patches) if (!_changed.count(p.first)) add(p.first, nullptr, &p.second);
+}
+
 Arc0Content FileStore::ContentForBase(int index) {
-    const std::string key = _base.PathOf(index);
+    PrepareWrite();
     Arc0Content c;
-    if (_changed.count(key)) {
+    auto it = _baseEntries.find(index);
+    if (it != _baseEntries.end() && it->second.memory) {
         c.kind = Arc0Content::Memory;
-        c.memory = &_cache[key];
+        c.memory = it->second.memory;
         return c;
     }
-    int ui = _update ? _update->Find(key) : -1;
-    auto pi = _patches.find(key);
-    if (pi != _patches.end()) c.patches = &pi->second;
+    if (it != _baseEntries.end()) c.patches = it->second.patches;
+    // 更新データに同じファイルがあれば、そちらの中身にする（元の exe の MergeUpdate）
+    const int ui = _update ? _update->FindSame(_base, index) : -1;
     if (ui >= 0) {
+        const Arc0File f = _update->FileAt(ui);
         c.kind = Arc0Content::External;
         c.source = _update->Src();
-        c.offset = _update->DataOffset() + _update->FileAt(ui).offset;
-        c.size = _update->FileAt(ui).size;
+        c.offset = _update->DataOffset() + f.offset;
+        c.size = f.size;
     }
     return c;
 }
 
 Arc0Content FileStore::ContentForUpdate(int index) {
-    const std::string key = _update->PathOf(index);
+    PrepareWrite();
     Arc0Content c;
-    if (_base.Find(key) < 0) return c;   // 本体に無いものは元の exe でも触らない
-    if (_changed.count(key)) {
+    auto it = _updateEntries.find(index);
+    if (it == _updateEntries.end()) return c;
+    if (it->second.memory) {
         c.kind = Arc0Content::Memory;
-        c.memory = &_cache[key];
-        return c;
+        c.memory = it->second.memory;
+    } else {
+        c.patches = it->second.patches;
     }
-    auto pi = _patches.find(key);
-    if (pi != _patches.end()) c.patches = &pi->second;
     return c;
 }
 

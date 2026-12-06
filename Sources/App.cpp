@@ -328,7 +328,7 @@ private:
             top.Text(16, 216, "終わるまで電源を切ったり SD を抜いたりしないでください", ui::pal::TextDim);
             top.Present(OSD::GetTopScreen());
 
-            ui::Canvas bot(320, 240);
+            ui::Canvas bot(320, 240, true);   // ピクセルバッファを使わない（生成中はメモリを空けておく）
             ui::DrawWindow(bot);
             ui::DrawTitle(bot, "生成中", 310);
             bot.TextC({20, 60, 280, 20}, _phase, ui::pal::HeadOrange);
@@ -593,6 +593,7 @@ bool Generate() {
     g_traceStart = svcGetSystemTick();
     Trace(std::string("生成開始 ") + PLUGIN_VERSION + Utils::Format(" シード %lu 空きメモリ %u KB", (unsigned long)g_opt.seed, unsigned(ui::FreeHeapBytes() >> 10)));
     Save();
+    ui::ReleaseCanvasBuffers();   // 設定画面の絵のバッファ（150KB）を返してから始める
     fsInit();   // 参照カウント付き
     std::string error, report;
     bool ok = OpenSd();
@@ -604,7 +605,7 @@ bool Generate() {
     ui::ReleaseCanvasBuffers();
     ui::RestoreMenuScreens();
     if (!ok) {
-        MessageBox("fa を作れませんでした", error)();
+        MessageBox("fa を作れませんでした", error + Utils::Format("\n\n（今の空きメモリ: %u KB / 詳しくは %s）", unsigned(ui::FreeHeapBytes() >> 10), kTraceFile))();
         return false;
     }
     MessageBox("fa を作りました", report)();

@@ -41,43 +41,58 @@ struct Arc0Content {
 
 class Arc0 {
 public:
-    // 表を読む。失敗したら false（error に理由）
-    bool Open(Source &src, std::string &error);
+    // 表を読む。失敗したら false（error に理由）。
+    // メモリ節約のため、名前表はフォルダ名と keepNamesIn のフォルダのファイル名だけを残して捨てる。
+    // ファイルは名前の CRC32（ファイル表にある）で探す。CRC が名前と合わない fa なら、名前を全部残す
+    bool Open(Source &src, std::string &error, const std::vector<std::string> &keepNamesIn = {"data/res/shop/"});
 
     // "/data/res/character/chara_param_0.03a.cfg.bin" の形で探す。無ければ -1
     int Find(const std::string &path) const;
+    // other の index 番目と同じパスのファイルを、この fa から探す（名前を持っていなくてもよい）。無ければ -1
+    int FindSame(const Arc0 &other, int index) const;
     // ファイルの中身を読む
     bool ReadFile(int index, Bytes &out) const;
     // ファイルの一部だけを読む
     bool ReadRange(int index, uint64_t offset, void *buf, size_t size) const;
-    // フォルダ（"data/res/map/" など、先頭の / は無し・末尾の / 有り）の直下のファイル名一覧
+    // フォルダ（"data/res/shop/" など）の直下のファイル名一覧。名前を残したフォルダだけ
     std::vector<std::string> ListFolder(const std::string &dir) const;
     // フォルダ一覧（"data/res/map/t101d01/" など）
     std::vector<std::string> Folders() const;
 
-    size_t FileCount() const { return _files.size(); }
-    // 完全なパス（"data/res/.../x.cfg.bin"）。メモリ節約のため、その都度組み立てる
+    size_t FileCount() const { return _fileTable.size() / 16; }
+    // パス。名前を残していないファイルは "フォルダ/#crc" の形（エラー表示用）
     std::string PathOf(int index) const;
     uint64_t DataOffset() const { return _dataOffset; }
-    const Arc0File &FileAt(int index) const { return _files[index]; }
+    Arc0File FileAt(int index) const {
+        const uint8_t *p = _fileTable.data() + size_t(index) * 16;
+        return {RdU32(p), RdU32(p + 4), RdU32(p + 8), RdU32(p + 12)};
+    }
     Source *Src() const { return _src; }
+    // 名前の CRC で探せる fa か（読み込み時に全ファイルで確かめた結果）
+    bool CrcLookup() const { return _crcOk; }
 
     // 書き出し。content(i) で各ファイルの中身を決める。progress(done, total) は進み具合（バイト）
     bool Write(Sink &out, const std::function<Arc0Content(int)> &content,
                const std::function<void(uint64_t, uint64_t)> &progress, std::string &error) const;
 
 private:
+    int FindDir(const std::string &dir) const;
+    int FindInDir(int dir, uint32_t crc, const char *name) const;
+    const char *NameIn(int dir, uint32_t nameOffsetInFolder) const;   // 残していなければ nullptr
+
     Source *_src = nullptr;
     uint8_t _header[0x48] = {};
     uint32_t _dirOff = 0, _hashOff = 0, _fileOff = 0, _nameOff = 0;
     uint64_t _dataOffset = 0;
     // フォルダ表・ハッシュ表・名前表の圧縮されたままのデータは持たない（書き出す時に元の fa から読み直す）
     std::vector<Arc0Dir> _dirs;
-    std::vector<Arc0File> _files;
-    // パスは全ファイル分を文字列で持たない（数万ファイルあるとプラグインのヒープが足りない）
-    Bytes _names;                       // 展開した名前表
-    std::vector<std::string> _dirNames;
+    Bytes _fileTable;                   // 展開したファイル表そのまま（16 バイト x ファイル数）
+    std::string _dirNameBlob;           // フォルダ名を \0 区切りで
+    std::vector<uint32_t> _dirNameAt;   // フォルダごとの _dirNameBlob の位置
+    std::vector<uint16_t> _dirSorted;   // 名前順のフォルダ番号（二分探索用）
     std::vector<uint16_t> _fileDir;     // ファイルごとのフォルダ番号
-    std::unordered_map<std::string, int> _dirByName;
+    bool _crcOk = false;
+    Bytes _names;                       // 名前を全部残す時だけ（CRC が合わない fa）
+    std::vector<std::pair<int, Bytes>> _keptNames;   // 名前を残したフォルダ: (フォルダ番号, そのフォルダの名前の部分)
 };
 } // namespace rnd

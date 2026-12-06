@@ -68,9 +68,10 @@ void ReleaseCanvasBuffers()
 
 // The buffer is taken only when something is drawn into it (Fill / Box / Blit / Tiny ...). A canvas that only gets
 // Clear + Text (the top screen: label rows) never takes one; Present fills the screen with the Clear colour instead.
-Canvas::Canvas(int w, int h) : _w(w), _h(h) {}
+Canvas::Canvas(int w, int h, bool direct) : _w(w), _h(h), _direct(direct) {}
 u16 *Canvas::Px()
 {
+    if (_direct) return nullptr;
     if (!_px) {
         _px = SharedPixels(_w, _h);
         if (_px) std::fill(_px, _px + (size_t)_w * _h, Pack(_bg));
@@ -84,6 +85,7 @@ void Canvas::Clear(Rgb c)
     _bg = c;
     if (_px) std::fill(_px, _px + (size_t)_w * _h, Pack(c));
     _text.clear();
+    _fills.clear();
 }
 
 void Canvas::Put(int x, int y, Rgb c)
@@ -106,7 +108,8 @@ void Canvas::Mix(int x, int y, Rgb c, u8 a)
 void Canvas::Fill(const Rect &r, Rgb c)
 {
     const int x0 = std::max(0, r.x), y0 = std::max(0, r.y), x1 = std::min(_w, r.R()), y1 = std::min(_h, r.B());
-    if (x1 <= x0) return;
+    if (x1 <= x0 || y1 <= y0) return;
+    if (_direct) { _fills.push_back({ { x0, y0, x1 - x0, y1 - y0 }, c }); return; }
     const u16 v = Pack(c);
     u16 *const px = Px();
     if (!px) return;
@@ -188,6 +191,10 @@ void Canvas::Present(const Screen &) const
                 x = e;
             }
         }
+    }
+    for (const FillCmd &f : _fills) {
+        const Rgb c = Unpack(Pack(f.c));
+        Renderer::DrawRect(f.r.x, f.r.y, f.r.w, f.r.h, Color(c.r, c.g, c.b), true);
     }
     for (const TextCmd &t : _text) {
         if (t.y < 0 || t.y >= 240 || t.x >= sw) continue;

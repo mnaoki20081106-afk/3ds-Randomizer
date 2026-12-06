@@ -56,7 +56,8 @@ class Canvas {
 public:
     // Pixels live in one shared RGB565 buffer per size (400x240 / 320x240), not per screen: nested screens
     // reuse it, which keeps the editor inside the plugin heap. Draw everything again before each Present.
-    Canvas(int w, int h);
+    // direct: ピクセルバッファを使わず、塗りつぶしを Present の時に直接描く（長方形と文字だけの画面用。メモリを使わない）
+    Canvas(int w, int h, bool direct = false);
     ~Canvas();
     Canvas(const Canvas &) = delete;
     Canvas &operator=(const Canvas &) = delete;
@@ -76,6 +77,9 @@ private:
     void Put(int x, int y, Rgb c);
     void Mix(int x, int y, Rgb c, u8 a);
     struct TextCmd { int x, y; std::string s; Rgb c; };
+    struct FillCmd { Rect r; Rgb c; };
+    bool _direct = false;
+    std::vector<FillCmd> _fills;
     u16 *Px();                       // pixel buffer, taken from the shared pool on the first pixel operation
     int _w, _h;
     u16 *_px = nullptr;              // nullptr while only Clear + Text were used (top screen: no 192 KB buffer)

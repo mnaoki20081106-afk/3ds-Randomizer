@@ -23,7 +23,8 @@ int main(int argc, char **argv) {
     std::string err;
     FileSource src(argv[1]);
     Arc0 a;
-    CHECK(a.Open(src, err));
+    CHECK(a.Open(src, err, {"data/res/map/t101d01/"}));
+    CHECK(a.CrcLookup());   // 名前を捨てて CRC で探している
     CHECK(a.FileCount() == 5);
     int idx = a.Find("/data/res/character/chara_base_0.04c.cfg.bin");
     CHECK(idx >= 0);
@@ -32,6 +33,7 @@ int main(int argc, char **argv) {
     CHECK(a.Find("data/res/nothing.bin") < 0);
     CHECK(a.ListFolder("data/res/map/t101d01/").size() == 1);
     CHECK(a.Find("yw2_root.bin") >= 0);
+    CHECK(a.ListFolder("data/res/character/").empty());   // 名前を残していないフォルダ
 
     Bytes repl(1001, 0xAB);   // 大きさが変わる
     {
@@ -45,7 +47,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < a.FileCount(); i++) {
         Bytes x, y;
         CHECK(a.ReadFile(int(i), x));
-        int j = b2.Find(a.PathOf(int(i)));
+        int j = b2.FindSame(a, int(i));
         CHECK(j >= 0 && b2.ReadFile(j, y));
         if (int(i) == idx) CHECK(y == repl); else CHECK(x == y);
     }

@@ -111,6 +111,13 @@ private:
     std::map<std::string, Bytes> _cache;
     std::set<std::string> _changed;
     std::map<std::string, Arc0Patches> _patches;
+    struct Entry {
+        const Bytes *memory;
+        const Arc0Patches *patches;
+    };
+    void PrepareWrite();
+    bool _prepared = false;
+    std::map<int, Entry> _baseEntries, _updateEntries;   // 書き換えたファイルだけ（ファイル番号 → 中身）
 };
 
 class Yw2Randomizer {
