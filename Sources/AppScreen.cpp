@@ -7,6 +7,7 @@
 namespace SW {
 namespace App {
 using namespace CTRPluginFramework;
+using rnd::Options;
 using ui::Canvas;
 using ui::Rect;
 using ui::Rgb;

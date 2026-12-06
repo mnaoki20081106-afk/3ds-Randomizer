@@ -1,8 +1,31 @@
 # 3ds-Randomizer
 
-妖怪ウォッチ2 真打 (JP / TitleID `0004000000155100`) を、PC なしでランダマイザーとして遊ぶための CTRPluginFramework プラグイン（作成中）。
+妖怪ウォッチ2 真打 (JP / TitleID `0004000000155100`) を、PC なしでランダマイザーとして遊ぶための CTRPluginFramework プラグイン（作成中・実機での確認はこれから）。
 
-今は土台として「3gxを更新」（GitHub Releases からの自動更新）だけが入っています。
+PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したものです。ゲームの中でランダム化した `yw2_a.fa` を作り、Luma の LayeredFS の場所に置くので、ゲームを起動し直せばそのまま遊べます。
+
+## 使い方
+
+1. ゲームを起動し、プラグインのメニューで「ランダマイザー（設定して生成）」を開く
+2. 元の exe と同じ 4 つのタブ（特性 (1) / 特性 (2) / 野生エリア / その他）で項目を選ぶ
+   - L/R: タブ　↑↓: 項目　←→ か A: 値を変える（% は A で数字入力）　タッチでも操作できる
+   - Y: シード（同じシード・同じ設定なら同じ結果）　X: おまかせ（全部ランダム / 全部戻す）
+3. START で生成。数分かかります（元の fa は約 900MB）。SD の空きが 1GB ほど必要です
+4. 終わったら「再起動しますか？」で「はい」→ HOME メニューからゲームを起動し直す
+
+- 作られるファイル: `/luma/titles/0004000000155100/romfs/yw2_a.fa`（更新データがあれば `/luma/titles/0004000E00155100/romfs/yw2_a.fa` も）
+- ランダム化の内容は `/luma/plugins/0004000000155100/random_log.txt`、設定は同じ場所の `settings.txt`
+- Luma の設定で「Enable game patching」を有効にしておく必要があります
+- 元に戻すときはメニューの「生成した fa を消す（元に戻す）」
+- ランダマイザーは新しく始める冒険で遊ぶ前提です。既存のセーブデータの管理は自分でしてください
+
+## 元の exe との違い
+
+- シードを指定できる（元の exe は毎回ばらばら）
+- 元の exe で効いていなかった次の 2 点を直しています
+  - 野生・固定妖怪の「レベル補正(%)」が計算だけされて書き込まれていなかった
+  - 「経験値を調整」が「お金を調整」のチェックを見ていた
+- 真打に無い項目（待ち時間・もらえる妖怪・妖怪コミュニティなど）は出していません
 
 ## 導入
 
@@ -38,8 +61,14 @@ make VERSION=dev
 sh tools/ext/updater/build.sh
 ```
 
+## テスト（PC）
+
+`make -C tests` で、偽の fa（本体・更新データ）を作ってランダム化・書き出し・読み直しまでを確かめます（g++ と python3 が必要）。
+
 ## クレジット
 
+- ランダム化の処理は YKWrandomizer（Tiniifan）と、その日本語版の exe を元にしています
+- 画面の描画（`Sources/ui/`）は Snackworld.3gx の editor/Ui から流用
 - 更新の仕組み（`Sources/Updater.cpp`・`tools/ext/updater/`・`Includes/RootCAs.hpp`）は [Snackworld.3gx](https://github.com/mnaoki20081106-afk/Snackworld.3gx) から流用
 - `Makefile`・`3gx.ld`・`lib/libcurl.a`・`Includes/curl/` は [salmarine469/ideaCTRPF](https://github.com/salmarine469/ideaCTRPF)（MIT License, Copyright (c) 2024 salmarine469）から流用
 - libcurl: curl license（https://curl.se/docs/copyright.html）
