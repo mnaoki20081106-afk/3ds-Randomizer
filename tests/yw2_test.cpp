@@ -77,6 +77,38 @@ int main(int, char **argv) {
     CHECK(RdI32(a.data() + 16 + 12 + 12) == 30);
 
     std::printf("%s\n", r.Log().c_str());
-    std::printf("OK yw2\n");
+
+    // ランク準拠: 何回やっても、上のランクの妖怪のほうが（HP の最大と、ほかの 4 つの最大の合計が）高い
+    for (uint32_t seed = 1; seed <= 300; seed++) {
+        Options q;
+        q.seed = seed;
+        q.rank = Mode::Random;
+        q.baseStat = StatMode::RankBased;
+        FileStore st(base, &update);
+        Yw2Randomizer rr(st, q);
+        CHECK(rr.Run(nullptr, err));
+        Bytes *pp = st.Get("data/res/character/chara_param_0.03a.cfg.bin"), *bb = st.Get("data/res/character/chara_base_0.04c.cfg.bin");
+        CHECK(pp && bb);
+        long pm = FindU32(*pp, 4008683570u, 0), bm = FindU32(*bb, 1986558032u, 0);
+        int n = RdI32(pp->data() + pm + 8), nb = RdI32(bb->data() + bm + 8);
+        struct S { int rank, hp, sum; };
+        std::vector<S> v;
+        for (int i = 0; i < n; i++) {
+            const uint8_t *e = pp->data() + pm + 12 + i * 232;
+            if (RdU32(e + 144) == 0) continue;   // スカウトできる妖怪だけ
+            uint32_t bid = RdU32(e + 24);
+            int rank = -1;
+            for (int j = 0; j < nb; j++) if (RdU32(bb->data() + bm + 12 + j * 120 + 12) == bid) rank = RdI32(bb->data() + bm + 12 + j * 120 + 68);
+            int sum = 0;
+            for (int k = 1; k < 5; k++) sum += RdI32(e + 48 + k * 4);
+            v.push_back({rank, RdI32(e + 48), sum});
+        }
+        for (const S &a : v) for (const S &c : v)
+            if (a.rank > c.rank && !(a.hp > c.hp && a.sum > c.sum)) {
+                std::printf("NG seed %u: rank %d (hp %d, sum %d) <= rank %d (hp %d, sum %d)\n", seed, a.rank, a.hp, a.sum, c.rank, c.hp, c.sum);
+                return 1;
+            }
+    }
+    std::printf("OK yw2 (ランク準拠 300 シード)\n");
     return 0;
 }

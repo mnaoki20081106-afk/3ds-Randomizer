@@ -43,7 +43,7 @@ const Item kItems[] = {
     {"rank", "ランク", Kind::Mode3, 0, -1, "ランク（E〜S）を変える。\nランダム(進化連動): 進化した後は進化前と同じかそれより上", M3(rank)},
     {"rarity", "レア度", Kind::Mode3, 0, -1, "レア妖怪かどうかを変える（2 割ほどがレアになる）。\nランダム(進化連動): 進化した後も進化前と同じ", M3(rarity)},
     {"attribute", "属性ダメージ", Kind::Mode3, 0, -1, "得意な属性と苦手な属性を決め直す。\nランダム(進化連動): 進化した後も進化前と同じ", M3(attribute)},
-    {"baseStat", "基本ステータス", Kind::Stat3, 0, -1, "入れ替え: HP・ちから・ようりょく・まもり・すばやさの\n　並びを入れ替える\nランダム: ランクに合わせて作り直す（進化後は進化前より強い）", S3(baseStat)},
+    {"baseStat", "基本ステータス", Kind::Stat3, 0, -1, "入れ替え: HP・ちから・ようりょく・まもり・すばやさの並びを入れ替える\nランダム: 元の exe と同じ（ランクとほぼ関係なく決まる）\nランダム(ランク準拠): 強さの合計はランクで決まり、配分だけランダム\n　上のランクほど必ず強い。進化後は進化前より弱くならない", S3(baseStat)},
     {"drop", "ドロップアイテム", Kind::Rand2, 0, -1, "戦闘で落とすアイテム 2 つをランダムにする", B2(drop)},
     {"expCurve", "経験値曲線", Kind::Rand2, 0, -1, "レベルアップに必要な経験値の伸び方を変える", B2(expCurve)},
     // 特性 (2)
@@ -447,8 +447,8 @@ const char *const kTabNames[4] = {"特性 (1)", "特性 (2)", "野生エリア",
 
 int ValueCount(const Item &it) {
     switch (it.kind) {
-    case Kind::Mode3:
-    case Kind::Stat3: return 3;
+    case Kind::Mode3: return 3;
+    case Kind::Stat3: return 4;
     case Kind::Rand2:
     case Kind::Check: return 2;
     case Kind::Percent: return 101;
@@ -458,10 +458,10 @@ int ValueCount(const Item &it) {
 
 std::string ValueText(const Item &it, int v) {
     static const char *const mode3[] = {"変更しない", "ランダム(進化連動)", "完全ランダム"};
-    static const char *const stat3[] = {"変更しない", "入れ替え", "ランダム"};
+    static const char *const stat3[] = {"変更しない", "入れ替え", "ランダム", "ランダム(ランク準拠)"};
     switch (it.kind) {
     case Kind::Mode3: return mode3[v % 3];
-    case Kind::Stat3: return stat3[v % 3];
+    case Kind::Stat3: return stat3[v % 4];
     case Kind::Rand2: return v ? "ランダム" : "変更しない";
     case Kind::Check: return v ? "ON" : "OFF";
     case Kind::Percent: return v ? Utils::Format("+%d%%", v) : std::string("変更しない");
@@ -484,7 +484,7 @@ void PresetAllRandom() {
     o.seed = seed;
     o.tribe = o.rank = o.rarity = o.attribute = Mode::Follow;
     o.attack = o.technique = o.inspirit = o.soultimate = Mode::Follow;
-    o.baseStat = StatMode::Random;
+    o.baseStat = StatMode::RankBased;
     o.drop = o.expCurve = o.skill = o.evolution = o.fusion = o.soul = true;
     o.scaleMoney = o.scaleExp = true;
     o.staticYokai = o.wild = true;

@@ -12,7 +12,8 @@ namespace rnd {
 // 3 択の項目（元の exe の「変更しない / ランダム(進化連動) / 完全ランダム」）
 enum class Mode : uint8_t { Unchanged = 0, Follow = 1, Random = 2 };
 // 基本ステータスは「変更しない / 入れ替え / ランダム」
-enum class StatMode : uint8_t { Unchanged = 0, Shuffle = 1, Random = 2 };
+// RankBased は元の exe に無い: ランクで強さ（合計）を決め、配分だけをランダムにする
+enum class StatMode : uint8_t { Unchanged = 0, Shuffle = 1, Random = 2, RankBased = 3 };
 
 struct Options {
     uint32_t seed = 0;
@@ -124,6 +125,7 @@ private:
     bool LoadYokais(std::string &error);
     bool SaveYokais(std::string &error);
     void YokaiInheritance(const Yokai &oldY, Yokai &newY);
+    void RankStats(Yokai &y);
     void RemoveUnscoutable();
     bool RandomizeSoul(std::string &error);
     bool RandomizeLegendary(std::string &error);

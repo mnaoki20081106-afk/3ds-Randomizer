@@ -36,8 +36,8 @@ void BuildRows(State &st) {
 
 int FieldWidth(Kind k) {
     switch (k) {
-    case Kind::Mode3: return 132;
-    case Kind::Stat3:
+    case Kind::Mode3:
+    case Kind::Stat3: return 132;
     case Kind::Rand2: return 92;
     case Kind::Percent: return 80;
     case Kind::Check: return 52;
@@ -104,7 +104,7 @@ void DrawTop(const State &st) {
         top.Text(12, 42, it.label, pal::HeadOrange);
         const std::string help = it.help;
         int y = 64;
-        for (size_t p = 0; p <= help.size() && y < 140;) {
+        for (size_t p = 0; p <= help.size() && y < 150;) {
             size_t e = help.find('\n', p);
             if (e == std::string::npos) e = help.size();
             top.Text(16, y, ui::FitText(help.substr(p, e - p), 372), pal::Text);
@@ -113,13 +113,13 @@ void DrawTop(const State &st) {
         }
         std::string now = "今の値: " + ValueText(it, it.get(Opt()));
         if (!Enabled(it)) now += Utils::Format("（「%s」が変更しないので無効）", Items()[it.parent].label);
-        top.Text(16, 140, ui::FitText(now, 372), Enabled(it) ? pal::Green : pal::TextDim);
+        top.Text(16, 156, ui::FitText(now, 372), Enabled(it) ? pal::Green : pal::TextDim);
     }
-    top.Text(12, 168, Utils::Format("シード: %lu", (unsigned long)Opt().seed), pal::Text);
-    top.Text(200, 168, Utils::Format("変える項目: %d 個", ChangedCount()), pal::Text);
-    top.Text(12, 188, st.sdMb >= 0 ? Utils::Format("SD の生成済み fa: あり（%d MB）", st.sdMb) : std::string("SD の生成済み fa: なし"),
+    top.Text(12, 178, Utils::Format("シード: %lu", (unsigned long)Opt().seed), pal::Text);
+    top.Text(200, 178, Utils::Format("変える項目: %d 個", ChangedCount()), pal::Text);
+    top.Text(12, 197, st.sdMb >= 0 ? Utils::Format("SD の生成済み fa: あり（%d MB）", st.sdMb) : std::string("SD の生成済み fa: なし"),
              st.sdMb >= 0 ? pal::Green : pal::TextDim);
-    top.Text(12, 214, "↑↓選ぶ ←→変える L/Rタブ Yシード STARTで生成 B閉じる", pal::TextDim);
+    top.Text(12, 218, "↑↓選ぶ ←→変える L/Rタブ Yシード STARTで生成 B閉じる", pal::TextDim);
     top.Present(OSD::GetTopScreen());
 }
 

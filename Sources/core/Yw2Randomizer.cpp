@@ -414,10 +414,44 @@ void Yw2Randomizer::YokaiInheritance(const Yokai &o, Yokai &n) {
             }
         }
     }
+    if (_opt.baseStat == StatMode::RankBased && n.rank == o.rank) {
+        // ランク準拠ではランクを優先する。同じランクへの進化・合体だけ、進化前より弱くならないようにする
+        // （上のランクへの進化は、ランクの差で必ず強くなる。ランクが下がる進化は、ランクどおり弱くなる）
+        // 能力ごとに大きいほうを取ると合計がランクの範囲を超えるので、合計で比べて弱ければ進化前の値にする
+        if (n.maxStat[0] < o.maxStat[0]) { n.maxStat[0] = o.maxStat[0]; n.minStat[0] = o.minStat[0]; }
+        int sn = 0, so = 0;
+        for (int i = 1; i < 5; i++) { sn += n.maxStat[i]; so += o.maxStat[i]; }
+        if (sn < so)
+            for (int i = 1; i < 5; i++) { n.maxStat[i] = o.maxStat[i]; n.minStat[i] = o.minStat[i]; }
+    }
     if (_opt.attack == Mode::Follow) n.attack = o.attack;
     if (_opt.technique == Mode::Follow) n.technique = o.technique;
     if (_opt.inspirit == Mode::Follow) n.inspirit = o.inspirit;
     if (_opt.soultimate == Mode::Follow) n.soultimate = o.soultimate;
+}
+
+// ランク準拠のステータス（E=0 〜 S=5）。
+// HP はランクで範囲を決める。ほかの 4 つは最大値の合計をランクで決め（E 約 240 〜 S 約 560、±3%）、配分だけをランダムにする。
+// ランクの差（1 段で 64）が揺れ（±3%）より大きいので、合計は必ず上のランクのほうが高い
+void Yw2Randomizer::RankStats(Yokai &y) {
+    const int r = y.rank < 0 ? 0 : y.rank > 5 ? 5 : y.rank;
+    y.minStat[0] = 23 + r * 14 / 5 + _rng.Next(0, 3);
+    y.maxStat[0] = 233 + r * 46 / 5 + _rng.Next(0, 6);
+    int w[4], sum = 0;
+    for (int k = 0; k < 4; k++) { w[k] = _rng.Next(80, 121); sum += w[k]; }
+    const int total = (240 + 64 * r) * _rng.Next(97, 104) / 100;
+    for (int k = 0; k < 4; k++) {
+        int mx = total * w[k] / sum;
+        mx = mx < 30 ? 30 : mx > 220 ? 220 : mx;
+        int mn = mx * 12 / 100 + _rng.Next(0, 3);
+        mn = mn < 1 ? 1 : mn;
+        // レア・レジェンドの上乗せは元の exe と同じ
+        if (y.isRare && !y.isLegendary && y.tribe != 9) mn += int(0.07 * mn);
+        if (y.isLegendary && y.tribe != 9) mn += int(0.1 * mn);
+        if (y.tribe == 9) mn += int(0.25 * mn);
+        y.minStat[k + 1] = mn;
+        y.maxStat[k + 1] = mx;
+    }
 }
 
 void Yw2Randomizer::RemoveUnscoutable() {
@@ -525,6 +559,8 @@ void Yw2Randomizer::RandomizeYokai() {
             if (_opt.baseStat == StatMode::Shuffle) {
                 for (int *arr : {y.minStat, y.maxStat})
                     for (int n = 5; n > 1;) { n--; int k = _rng.Next(n + 1); std::swap(arr[k], arr[n]); }
+            } else if (_opt.baseStat == StatMode::RankBased) {
+                RankStats(y);
             } else if (_opt.baseStat == StatMode::Random) {
                 int bonusRank = y.rank * 10;
                 for (int k = 0; k < 5; k++) {
@@ -554,8 +590,15 @@ void Yw2Randomizer::RandomizeYokai() {
     }
 
     // 元の exe の FixYokai（ストーリーで詰まらないように）
-    if (Yokai *y = FindYokai(kFidgephant)) if (y->rank > 1) y->rank = 1;
-    if (Yokai *y = FindYokai(kBrushido)) y->rank = 0;
+    for (auto [id, maxRank] : {std::pair<uint32_t, int>{kFidgephant, 1}, std::pair<uint32_t, int>{kBrushido, 0}}) {
+        Yokai *y = FindYokai(id);
+        if (!y) continue;
+        const bool lowered = id == kBrushido ? y->rank != 0 : y->rank > maxRank;
+        if (id == kBrushido) y->rank = 0;
+        else if (y->rank > maxRank) y->rank = maxRank;
+        // ランク準拠なら、下げたランクに合わせてステータスも作り直す
+        if (lowered && y->isScoutable && _opt.baseStat == StatMode::RankBased) RankStats(*y);
+    }
 
     if (_opt.evolution) {
         auto notBase = [&](uint32_t id) {
