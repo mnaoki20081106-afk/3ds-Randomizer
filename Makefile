@@ -40,7 +40,9 @@ CFLAGS		+=	$(INCLUDE) -D__3DS__
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++20 -Wno-psabi
 
 ASFLAGS		:=	$(ARCH)
-LDFLAGS		:= -T $(TOPDIR)/3gx.ld $(ARCH) -Os -Wl,--gc-sections,--strip-discarded,--strip-debug,-Map,$(OUTPUT).map
+LDFLAGS		:= -T $(TOPDIR)/3gx.ld $(ARCH) -Os -Wl,--gc-sections,--strip-discarded,--strip-debug,-Map,$(OUTPUT).map \
+			-Wl,--wrap=_ZN18CTRPluginFramework4Icon10DrawFolderEii \
+			-Wl,--wrap=_ZN18CTRPluginFramework4Icon10DrawFolderERNS_6VectorIiEE
 
 LIBS		:= -lctrpf -lctru -lm
 LIBDIRS		:= 	$(CTRPFLIB) $(CTRULIB) $(TOPDIR) $(PORTLIBS)
@@ -113,6 +115,7 @@ $(OUTPUT).3gx : $(OFILES)
 %.3gx: %.elf
 #---------------------------------------------------------------------------------
 	@echo creating $(notdir $@)
+	@if $(PREFIX)nm $(word 1, $^) | grep -q __wrap__ZN18CTRPluginFramework4Icon10DrawFolder; then echo "folder icon: replaced"; else echo "folder icon: NOT replaced (DrawFolder not called from outside)"; fi
 	@3gxtool -s -d $(word 1, $^) $(TOPDIR)/$(PLGINFO) $@
 
 -include $(DEPENDS)
