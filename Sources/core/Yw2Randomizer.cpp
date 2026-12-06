@@ -5,6 +5,7 @@
 //  - 野生・固定妖怪の「レベル補正(%)」が効くようにした（元は計算して捨てていた）
 //  - 「経験値を調整」が「お金を調整」と別々に効くようにした（元はお金のチェックで両方変わった）
 //  - 表の数が変わらない書き換えは、その場で値だけを書き換える（元は同じ中身で作り直していた）
+#include <set>
 #include "Yw2Randomizer.hpp"
 #include <algorithm>
 #include <cmath>
@@ -662,6 +663,17 @@ bool Yw2Randomizer::RandomizeLegendary(std::string &error) {
 }
 
 void Yw2Randomizer::RandomizeYokai() {
+    // とりつきの候補: 元の exe の YW2 用の一覧のうち、真打の元のデータでスカウトできる妖怪が実際に持っているものだけ。
+    // 一覧には真打に無い（名前も効果も無い）ID が混ざっていて、それを入れると「とりつき」が空欄になる
+    std::vector<uint32_t> inspiritPool;
+    {
+        std::set<uint32_t> used;
+        for (const Yokai &y : _yokais) if (y.isScoutable) used.insert(y.inspirit);
+        for (size_t i = 0; i < yw2::kInspiritsCount; i++)
+            if (used.count(yw2::kInspirits[i].id)) inspiritPool.push_back(yw2::kInspirits[i].id);
+        if (inspiritPool.empty())
+            for (size_t i = 0; i < yw2::kInspiritsCount; i++) inspiritPool.push_back(yw2::kInspirits[i].id);
+    }
     for (Yokai &y : _yokais) {
         if (_opt.drop) {
             std::vector<int> two = _rng.Distinct(0, int(yw2::kItemsCount), 2);
@@ -705,7 +717,7 @@ void Yw2Randomizer::RandomizeYokai() {
         if (y.isScoutable || y.isStatic) {
             if (_opt.attack != Mode::Unchanged) y.attack = yw2::kAttacks[_rng.Next(int(yw2::kAttacksCount))].id;
             if (_opt.technique != Mode::Unchanged) y.technique = yw2::kTechniques[_rng.Next(int(yw2::kTechniquesCount))].id;
-            if (_opt.inspirit != Mode::Unchanged) y.inspirit = yw2::kInspirits[_rng.Next(int(yw2::kInspiritsCount))].id;
+            if (_opt.inspirit != Mode::Unchanged) y.inspirit = inspiritPool[_rng.Next(int(inspiritPool.size()))];
             if (_opt.soultimate != Mode::Unchanged) y.soultimate = yw2::kSoultimates[_rng.Next(int(yw2::kSoultimatesCount))].id;
             if (_opt.skill) y.skill = yw2::kSkills[_rng.Next(int(yw2::kSkillsCount))].id;
             if (_opt.scaleMoney && y.money > 35) y.money = 5 + (y.rank + 1) * 6;

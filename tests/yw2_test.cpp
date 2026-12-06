@@ -118,6 +118,13 @@ int main(int, char **argv) {
             CHECK(((e[5 + 2] >> 0) & 3) == 1);   // ほかの欄（8 番目の値）は整数のまま
         }
         CHECK(floats > 0);
+        // とりつき: スカウトできる妖怪の元のとりつきで、一覧にある物だけになる（空欄になる ID は入らない）
+        for (int i = 0; i < n; i++) {
+            const uint8_t *e = a.data() + pm + 12 + i * 232;
+            if (RdU32(e + 144) == 0) continue;
+            const uint32_t in = RdU32(e + 88);
+            CHECK(in == 0x49AEBFE0u || in == 0x4200214Fu);
+        }
 
         // 一時的な修正: 前の版の形（種類は整数のまま・等倍は整数 1）にした物を直すと、ゲームが読む値が今の版と同じになる
         auto value = [](const uint8_t *e, int k) {
