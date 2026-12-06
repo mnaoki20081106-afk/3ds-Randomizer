@@ -26,7 +26,6 @@ for i, pid in enumerate(ids):
     # 項目の頭: CRC・値の数 53・種類（全部 整数 = 01）。最後の 1 バイトは 1 つ分だけ
     struct.pack_into('<IB', e, 0, 0x12345678, 53); e[5:18] = b'\x55' * 13; e[18] = 0x01
     struct.pack_into('<6I', e, 108, 1, 1, 1, 1, 1, 1)
-    struct.pack_into('<I', e, 88, [0x49AEBFE0, 0x4200214F, 0x12345678][i % 3])   # とりつき（3 つ目は一覧に無い ID）
     struct.pack_into('<I', e, 144, 6636337 if scout[i] else 0)
     struct.pack_into('<ii', e, 152, 100, 100)
     struct.pack_into('<i', e, 212, 0 if i == 2 else -1)   # 3 体目が進化 0 番の元
