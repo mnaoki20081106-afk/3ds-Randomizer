@@ -257,12 +257,28 @@ Result OpenTitleRomfs(Handle &fh, u64 titleId, FS_MediaType media) {
 // ---------------------------------------------------------------------------
 // 進み具合の画面（上: 文字 / 下: 棒）
 // ---------------------------------------------------------------------------
+// 全体のゲージ（0〜1000）。段階ごとに受け持つ範囲を決め、その中で進める
+//   開く 0〜10 / 表の読み込み 10〜30 / ランダム化 30〜100 / 書き出し 100〜1000（本体と更新データは大きさで分ける）
 class Progress {
 public:
     Progress() : _start(svcGetSystemTick()) {}
-    void Step(const std::string &s) { _step = s; _done = _total = 0; Draw(true); }
-    void Bytes(u64 done, u64 total) { _done = done; _total = total; Draw(false); }
-    void SetPhase(const std::string &p) { _phase = p; }
+    void SetPhase(const std::string &p, int lo, int hi) { _phase = p; _lo = lo; _hi = hi; _sub = 0; }
+    // 段階の中の 1 歩（ランダム化の各項目など。stepsInPhase 歩で hi に届く）
+    void Step(const std::string &s, int stepsInPhase = 1) {
+        _step = s;
+        _done = _total = 0;
+        _overall = _lo + (_hi - _lo) * (_sub < stepsInPhase ? _sub : stepsInPhase) / (stepsInPhase ? stepsInPhase : 1);
+        _sub++;
+        Draw(true);
+    }
+    void Bytes(u64 done, u64 total) {
+        _done = done;
+        _total = total;
+        if (total) _overall = _lo + int((_hi - _lo) * done / total);
+        if (!_writeStart) _writeStart = svcGetSystemTick();
+        Draw(false);
+    }
+    void Finish() { _overall = 1000; _step = "完了"; Draw(true); }
 
 private:
     void Draw(bool force) {
@@ -270,19 +286,25 @@ private:
         if (!force && now - _last < SYSCLOCK_ARM11 / 2) return;   // 0.5 秒に 1 回
         _last = now;
         const u32 sec = u32((now - _start) / SYSCLOCK_ARM11);
+        const unsigned pct = unsigned(_overall / 10);
+        // 残り時間: 書き出しが始まってからの速さで見積もる（時間のほとんどは書き出し）
+        std::string left;
+        if (_writeStart && _overall > _lo + 5 && _overall < 1000) {
+            const double el = double(now - _writeStart) / SYSCLOCK_ARM11;
+            const double rate = double(_overall - 100) / (el > 0.1 ? el : 0.1);   // 1 秒あたりの進み
+            if (rate > 0) {
+                const u32 l = u32(double(1000 - _overall) / rate);
+                left = Utils::Format("のこり 約 %u 分 %02u 秒", l / 60, l % 60);
+            }
+        }
         for (int pass = 0; pass < 2; pass++) {   // 2 枚の画面の両方に描く
             ui::Canvas top(400, 240);
             top.Clear(ui::pal::Bg);
             top.Text(16, 14, "3ds-Randomizer  fa を作っています", ui::pal::Title);
             top.Text(16, 50, _phase, ui::pal::HeadOrange);
-            top.Text(16, 74, _step, ui::pal::Text);
-            if (_total) {
-                top.Text(16, 106, Utils::Format("%llu / %llu MB  (%u%%)", _done >> 20, _total >> 20, unsigned(_done * 100 / _total)), ui::pal::Text);
-                if (_done > (1 << 20)) {
-                    const u32 left = u32(double(sec) * double(_total - _done) / double(_done));
-                    top.Text(16, 128, Utils::Format("のこり 約 %u 分 %02u 秒", left / 60, left % 60), ui::pal::TextDim);
-                }
-            }
+            top.Text(16, 74, ui::FitText(_step, 368), ui::pal::Text);
+            if (_total) top.Text(16, 106, Utils::Format("%llu / %llu MB", _done >> 20, _total >> 20), ui::pal::Text);
+            if (!left.empty()) top.Text(16, 128, left, ui::pal::TextDim);
             top.Text(16, 196, Utils::Format("経過 %u 分 %02u 秒", sec / 60, sec % 60), ui::pal::TextDim);
             top.Text(16, 216, "終わるまで電源を切ったり SD を抜いたりしないでください", ui::pal::TextDim);
             top.Present(OSD::GetTopScreen());
@@ -290,18 +312,27 @@ private:
             ui::Canvas bot(320, 240);
             ui::DrawWindow(bot);
             ui::DrawTitle(bot, "生成中", 310);
-            const ui::Rect bar{20, 110, 280, 20};
+            bot.TextC({20, 60, 280, 20}, _phase, ui::pal::HeadOrange);
+            // 全体のゲージ
+            const ui::Rect bar{20, 96, 280, 24};
             bot.Box(bar, ui::pal::FrameWhite);
-            const int w = _total ? int(u64(bar.w - 4) * _done / _total) : 0;
-            bot.Fill({bar.x + 2, bar.y + 2, w, bar.h - 4}, ui::pal::Green);
-            bot.TextC({20, 140, 280, 20}, _total ? Utils::Format("%u%%", unsigned(_done * 100 / _total)) : std::string("準備中"), ui::pal::Text);
+            bot.Fill({bar.x + 2, bar.y + 2, (bar.w - 4) * _overall / 1000, bar.h - 4}, ui::pal::Green);
+            bot.TextC({20, 124, 280, 20}, Utils::Format("全体 %u%%", pct), ui::pal::Text);
+            // 今の段階の細いゲージ（書き出し中だけ）
+            if (_total) {
+                const ui::Rect sub{20, 156, 280, 8};
+                bot.Box(sub, ui::pal::CellEdge);
+                bot.Fill({sub.x + 1, sub.y + 1, int(u64(sub.w - 2) * _done / _total), sub.h - 2}, ui::pal::HeadBlue);
+                bot.TextC({20, 168, 280, 20}, Utils::Format("このファイル %u%%", unsigned(_done * 100 / _total)), ui::pal::TextDim);
+            }
             bot.Present(OSD::GetBottomScreen());
             ui::EndFrame();
         }
     }
-    u64 _start, _last = 0;
+    u64 _start, _last = 0, _writeStart = 0;
     std::string _phase, _step;
     u64 _done = 0, _total = 0;
+    int _lo = 0, _hi = 0, _sub = 0, _overall = 0;
 };
 
 std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
@@ -347,7 +378,7 @@ void SaveText(const char *path, const std::string &text) {
 // 生成の本体。fsInit 済み・SD を開いた状態で呼ぶ
 bool DoGenerate(std::string &error, std::string &report) {
     Progress prog;
-    prog.SetPhase("1/3 元の fa を開いています");
+    prog.SetPhase("1/3 元の fa を開いています", 0, 10);
     prog.Step("ゲームの RomFS");
 
     Handle baseH = 0, updH = 0;
@@ -394,31 +425,35 @@ bool DoGenerate(std::string &error, std::string &report) {
         return false;
     }
 
+    prog.SetPhase("1/3 元の fa を開いています", 10, 30);
     prog.Step("fa の表を読み込み中");
     rnd::Arc0 base, update;
     if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
     if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
 
-    prog.SetPhase("2/3 ランダム化");
+    prog.SetPhase("2/3 ランダム化", 30, 100);
     rnd::FileStore store(base, hasUpdate ? &update : nullptr);
     rnd::Yw2Randomizer r(store, g_opt);
-    if (!r.Run([&](const char *s) { prog.Step(s); }, error)) return false;
+    if (!r.Run([&](const char *s) { prog.Step(s, 12); }, error)) return false;   // 項目は最大 12 段
 
     const size_t cap = 256 * 1024;
     if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
     std::vector<u8> buf(cap);
 
-    prog.SetPhase(hasUpdate ? "3/3 書き出し (1/2 本体)" : "3/3 書き出し");
+    // 書き出しの範囲は、本体と更新データの大きさで分ける
+    const int mid = hasUpdate ? 100 + int(900 * baseSize / (baseSize + updSize)) : 1000;
+    prog.SetPhase(hasUpdate ? "3/3 書き出し (1/2 本体)" : "3/3 書き出し", 100, mid);
     prog.Step(basePath);
     if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, kBaseDir, buf.data(), cap, prog, error)) return false;
     if (hasUpdate) {
-        prog.SetPhase("3/3 書き出し (2/2 更新データ)");
+        prog.SetPhase("3/3 書き出し (2/2 更新データ)", mid, 1000);
         prog.Step(updPath);
         if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) return false;
     } else {
         SdDelete(updPath);   // 前に作った更新データ用が残っていると混ざるので消す
     }
 
+    prog.Finish();
     SaveText(kLogFile, std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n" + r.Log());
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
              (hasUpdate ? updPath + "\n" : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
