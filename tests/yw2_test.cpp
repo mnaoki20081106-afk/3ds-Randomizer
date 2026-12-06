@@ -1,8 +1,10 @@
 // PC 用テスト: 偽の本体・更新データ fa を全部の項目でランダム化して書き出し、中身を確かめる
 #include <cstdio>
+#include <cstring>
 #include "Arc0.hpp"
 #include "Yw2Randomizer.hpp"
 #include "SaveSlot.hpp"
+#include <set>
 
 using namespace rnd;
 struct FileSource : Source {
@@ -32,6 +34,96 @@ struct RwFile : Source, Sink {
 #define CHECK(c) do { if (!(c)) { std::printf("NG: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
 
 static bool ReadPath(Arc0 &a, const char *p, Bytes &out) { int i = a.Find(p); return i >= 0 && a.ReadFile(i, out); }
+
+// 保存ファイルのテスト用
+struct MemSource : Source {
+    const Bytes &b;
+    explicit MemSource(const Bytes &x) : b(x) {}
+    bool Read(uint64_t off, void *buf, size_t n) override {
+        if (off > b.size() || n > b.size() - off) return false;
+        if (n) std::memcpy(buf, b.data() + off, n);
+        return true;
+    }
+    uint64_t Size() override { return b.size(); }
+};
+struct MemSink : Sink {
+    Bytes &b;
+    explicit MemSink(Bytes &x) : b(x) {}
+    bool Write(const void *p, size_t n) override { b.insert(b.end(), (const uint8_t *)p, (const uint8_t *)p + n); return true; }
+    bool WriteAt(uint64_t, const void *, size_t) override { return false; }
+};
+static uint32_t TestCrc(const uint8_t *p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) { c ^= p[i]; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; }
+    return ~c;
+}
+static Bytes FileBytes(const std::string &p) {
+    Bytes v;
+    FILE *f = std::fopen(p.c_str(), "rb");
+    if (!f) return v;
+    std::fseek(f, 0, SEEK_END); v.resize(std::ftell(f)); std::fseek(f, 0, SEEK_SET);
+    if (!v.empty() && std::fread(v.data(), 1, v.size(), f) != v.size()) v.clear();
+    std::fclose(f);
+    return v;
+}
+// 保存ファイルの中身（テストでは自分で読み書きして形を確かめる）
+struct SavRun { uint32_t off; Bytes data; bool operator==(const SavRun &o) const { return off == o.off && data == o.data; } };
+struct SavEnt { std::string path; uint8_t kind = 0; uint32_t size = 0; Bytes data; std::vector<SavRun> runs; };
+struct Sav { std::string header; std::vector<SavEnt> ents; bool hasCrc = false; };
+static bool ParseSav(const Bytes &s, Sav &out) {
+    size_t p = 0;
+    auto need = [&](size_t n) { return n <= s.size() - p; };
+    auto u32 = [&](uint32_t &v) { if (!need(4)) return false; v = RdU32(s.data() + p); p += 4; return true; };
+    auto u16 = [&](uint16_t &v) { if (!need(2)) return false; v = uint16_t(s[p] | s[p + 1] << 8); p += 2; return true; };
+    if (!need(8) || std::memcmp(s.data(), "YW2RSAV1", 8) != 0) return false;
+    p = 8;
+    uint32_t hl = 0;
+    if (!u32(hl) || !need(hl)) return false;
+    out.header.assign((const char *)s.data() + p, hl); p += hl;
+    for (;;) {
+        uint16_t len = 0;
+        if (!u16(len)) return false;
+        if (!len) break;
+        SavEnt e;
+        if (!need(len + 1u)) return false;
+        e.path.assign((const char *)s.data() + p, len); p += len;
+        e.kind = s[p++];
+        if (!u32(e.size)) return false;
+        if (e.kind == 0) {
+            if (!need(e.size)) return false;
+            e.data.assign(s.begin() + p, s.begin() + p + e.size); p += e.size;
+        } else {
+            for (;;) {
+                uint32_t off = 0, n = 0;
+                if (!u32(off)) return false;
+                if (off == 0xFFFFFFFFu) break;
+                if (!u32(n) || !need(n)) return false;
+                e.runs.push_back({off, Bytes(s.begin() + p, s.begin() + p + n)}); p += n;
+            }
+        }
+        out.ents.push_back(std::move(e));
+    }
+    if (!need(4) || std::memcmp(s.data() + p, "END!", 4) != 0) return false;
+    p += 4;
+    if (p == s.size()) { out.hasCrc = false; return true; }
+    out.hasCrc = true;
+    return p + 4 == s.size() && RdU32(s.data() + p) == TestCrc(s.data(), p);
+}
+static Bytes BuildSav(const Sav &v, bool crc = true) {
+    Bytes s;
+    auto put = [&](const void *d, size_t n) { s.insert(s.end(), (const uint8_t *)d, (const uint8_t *)d + n); };
+    auto u32 = [&](uint32_t x) { uint8_t b[4] = {uint8_t(x), uint8_t(x >> 8), uint8_t(x >> 16), uint8_t(x >> 24)}; put(b, 4); };
+    auto u16 = [&](uint16_t x) { uint8_t b[2] = {uint8_t(x), uint8_t(x >> 8)}; put(b, 2); };
+    put("YW2RSAV1", 8); u32(uint32_t(v.header.size())); put(v.header.data(), v.header.size());
+    for (const SavEnt &e : v.ents) {
+        u16(uint16_t(e.path.size())); put(e.path.data(), e.path.size()); put(&e.kind, 1); u32(e.size);
+        if (e.kind == 0) put(e.data.data(), e.data.size());
+        else { for (const SavRun &r : e.runs) { u32(r.off); u32(uint32_t(r.data.size())); put(r.data.data(), r.data.size()); } u32(0xFFFFFFFFu); }
+    }
+    u16(0); put("END!", 4);
+    if (crc) u32(TestCrc(s.data(), s.size()));
+    return s;
+}
 
 int main(int, char **argv) {
     std::string err;
@@ -286,6 +378,284 @@ int main(int, char **argv) {
                 std::string h;
                 CHECK(!ReadSaveHeader(ss, h, err));
             }
+
+            // ---- ここから保存・リストアの細かいテスト ----
+            const char *kBig = "data/res/shop/shop_big.cfg.bin";
+            auto doSave = [&](Bytes &out) {
+                out.clear();
+                FileStore st(base, up);
+                st.MarkTouched();
+                RwFile w(d1.c_str());
+                OutFa of;
+                MemSink so(out);
+                return of.Open(w, w, base, err) && SaveRandomization(st, of, "t\n", so, nullptr, err);
+            };
+            auto doRestore = [&](const Bytes &sav, bool &noRoom, Arc0 *upd) {
+                FileStore st(base, upd);
+                st.MarkTouched();
+                RwFile w(d1.c_str());
+                OutFa of;
+                if (!of.Open(w, w, base, err)) return false;
+                st.SetOutputs(&of, nullptr);
+                MemSource ss(sav);
+                return RestoreRandomization(st, of, ss, nullptr, noRoom, err);
+            };
+            // 失敗するはずの保存ファイル: 失敗して、fa は 1 バイトも変わらない
+            auto mustFail = [&](const Bytes &sav, const char *what, Arc0 *upd, bool wantNoRoom = false) {
+                const Bytes faBefore = FileBytes(d1);
+                bool noRoom = false;
+                err.clear();
+                if (doRestore(sav, noRoom, upd)) { std::printf("NG %s: リストアできてしまった\n", what); return false; }
+                if (err.empty()) { std::printf("NG %s: エラーの文が無い\n", what); return false; }
+                if (wantNoRoom && !noRoom) { std::printf("NG %s: noRoom にならない（%s）\n", what, err.c_str()); return false; }
+                if (FileBytes(d1) != faBefore) { std::printf("NG %s: 失敗したのに fa が変わった（%s）\n", what, err.c_str()); return false; }
+                return true;
+            };
+            auto restoreOk = [&](const Bytes &sav, const std::vector<Bytes> &want, const char *what) {
+                bool noRoom = false;
+                if (!doRestore(sav, noRoom, up)) { std::printf("NG %s: %s\n", what, err.c_str()); return false; }
+                std::vector<Bytes> got;
+                if (!readAll(d1, got) || got.size() != want.size()) { std::printf("NG %s: 読めない\n", what); return false; }
+                for (size_t i = 0; i < got.size(); i++)
+                    if (got[i] != want[i]) { std::printf("NG %s: ファイル %zu が違う\n", what, i); return false; }
+                return true;
+            };
+            auto poke = [&](const char *path, uint32_t off, const Bytes &data) {
+                RwFile w(d1.c_str());
+                OutFa of;
+                const int idx = base.Find(path);
+                return idx >= 0 && of.Open(w, w, base, err) && of.WriteFile(idx, off, data.data(), data.size());
+            };
+            Bytes savA = FileBytes(sv);
+            const std::set<std::string> tableSet = [&] { FileStore st(base, up); st.MarkTouched(); return st.Tables(); }();
+
+            // (1) 形: CRC が付いていて、自分で組み直すと同じバイト列。表は種類 0 で 1 回ずつ、combine_config（shop にある表）は種類 1 に入らない
+            {
+                Sav v;
+                CHECK(ParseSav(savA, v) && v.hasCrc && v.header == "seed=4242\n");
+                CHECK(BuildSav(v) == savA);
+                std::set<std::string> t0, t1;
+                for (const SavEnt &e : v.ents) (e.kind == 0 ? t0 : t1).insert(e.path);
+                CHECK(t0 == tableSet && tableSet.size() == 9);
+                CHECK(t1.count(kBig) && t1.count("data/res/map/t131g00/t131g00.pck") && !t1.count("data/res/shop/combine_config.cfg.bin"));
+                for (const SavEnt &e : v.ents) if (e.kind == 0) CHECK(!t1.count(e.path));
+            }
+            // (2) 同じ状態へのリストアを 2 回: 何も変わらない
+            CHECK(restoreOk(savA, before, "同じ状態へのリストア 1"));
+            CHECK(restoreOk(savA, before, "同じ状態へのリストア 2"));
+
+            // (3) 塊の作り方: 先頭・8 バイト空き（まとめる）・9 バイト空き（分ける）・16KB の境目・32KB を超える塊・最後のバイト
+            Bytes bigOrig;
+            CHECK(ReadPath(base, kBig, bigOrig) && bigOrig.size() == 80003);
+            Bytes big = bigOrig;
+            auto flip = [&](uint32_t from, uint32_t to) { for (uint32_t i = from; i < to; i++) big[i] ^= 0xFF; };
+            flip(0, 1); flip(9, 10); flip(19, 20); flip(16383, 16385); flip(20000, 60000); flip(80002, 80003);
+            CHECK(poke(kBig, 0, big));
+            std::vector<Bytes> snapB;
+            CHECK(readAll(d1, snapB));
+            Bytes savB;
+            CHECK(doSave(savB));
+            {
+                Sav v;
+                CHECK(ParseSav(savB, v));
+                const SavEnt *e = nullptr;
+                for (const SavEnt &x : v.ents) if (x.path == kBig) e = &x;
+                CHECK(e && e->kind == 1 && e->size == 80003);
+                auto run = [&](uint32_t a, uint32_t b) { return SavRun{a, Bytes(big.begin() + a, big.begin() + b)}; };
+                const std::vector<SavRun> want = {run(0, 10), run(19, 20), run(16383, 16385), run(20000, 52768), run(52768, 60000), run(80002, 80003)};
+                if (!(e->runs == want)) {
+                    std::printf("NG 塊:");
+                    for (const SavRun &r : e->runs) std::printf(" [%u,+%zu)", r.off, r.data.size());
+                    std::printf("\n");
+                    return 1;
+                }
+                // 変えていないファイルには塊が無い
+                for (const SavEnt &x : v.ents) if (x.path == "data/res/shop/shop_shpN024.cfg.bin" && !o.shop) CHECK(x.runs.empty());
+            }
+            // 保存の後に表を作り直し、保存に無い所も書き換えてから、リストア
+            CHECK(diff(q3, d1.c_str(), du.c_str()));
+            {
+                Bytes junk(300, 0x55);
+                CHECK(poke(kBig, 100, junk) && poke(kBig, 79990, Bytes(13, 0xAA)) && poke("data/res/map/t131g00/t131g00.pck", 0, Bytes(64, 0x77)));
+            }
+            CHECK(restoreOk(savB, snapB, "塊のリストア"));
+
+            // (4) 表が小さくなる・大きくなるリストア（偽の fa では新しい進化でも表の大きさが変わらないので、保存ファイルを作る）
+            //     chara_param を 200 バイト小さく、legend を 8KB 大きく（余裕の中）
+            CHECK(diff(q3, d1.c_str(), du.c_str()));
+            {
+                Sav v;
+                CHECK(ParseSav(savB, v));
+                std::vector<Bytes> want = snapB;
+                for (SavEnt &e : v.ents) {
+                    if (e.path == "data/res/character/chara_param_0.03a.cfg.bin") e.data.resize(e.data.size() - 200);
+                    else if (e.path == "data/res/character/legend_config_0.01b.cfg.bin") e.data.resize(e.data.size() + 8192, 0x5A);
+                    else continue;
+                    e.size = uint32_t(e.data.size());
+                    want[base.Find(e.path.c_str())] = e.data;
+                }
+                const Bytes savC = BuildSav(v);
+                CHECK(restoreOk(savC, want, "大きさの変わる表へのリストア"));
+                CHECK(restoreOk(savB, snapB, "元の大きさに戻すリストア"));
+                CHECK(restoreOk(savC, want, "もう一度大きさの変わる表へ"));
+                // その状態を保存し直しても同じ中身（保存 → リストアの往復）
+                Bytes savC2;
+                CHECK(doSave(savC2));
+                CHECK(restoreOk(savB, snapB, "往復の前に戻す") && restoreOk(savC2, want, "保存し直したもの"));
+                CHECK(restoreOk(savB, snapB, "元に戻す"));
+            }
+
+            // (5) ランダム化していない fa の保存: 塊が 1 つも無い。リストアすると全部元の中身
+            {
+                const std::string c1 = d1 + ".clean";
+                Options none;
+                CHECK(full(none, c1.c_str(), du.c_str()));
+                std::vector<Bytes> clean;
+                CHECK(readAll(c1, clean));
+                Bytes savD;
+                {
+                    FileStore st(base, up);
+                    st.MarkTouched();
+                    RwFile w(c1.c_str());
+                    OutFa of;
+                    MemSink so(savD);
+                    CHECK(of.Open(w, w, base, err) && SaveRandomization(st, of, "", so, nullptr, err));
+                }
+                Sav v;
+                CHECK(ParseSav(savD, v));
+                for (const SavEnt &e : v.ents) if (e.kind == 1) { if (!e.runs.empty()) { std::printf("NG 元のままなのに塊: %s\n", e.path.c_str()); return 1; } }
+                CHECK(restoreOk(savD, clean, "元の中身へのリストア"));
+                for (size_t i = 0; i < clean.size(); i++) {   // マップ・ショップは元の fa と同じ
+                    const std::string path = base.PathOf(int(i));
+                    if (path.rfind("data/res/shop/", 0) == 0 || path.find(".pck") != std::string::npos) {
+                        Bytes orig;
+                        CHECK((up && up->Find(path.c_str()) >= 0 ? ReadPath(*up, path.c_str(), orig) : base.ReadFile(int(i), orig)));
+                        if (!tableSet.count(path) && clean[i] != orig) { std::printf("NG 元に戻らない: %s\n", path.c_str()); return 1; }
+                    }
+                }
+            }
+
+            // (6) v0.2.28 の保存（CRC 無し・combine_config が種類 1 にもある）も読める
+            {
+                Sav v;
+                CHECK(ParseSav(savB, v));
+                SavEnt c;
+                c.path = "data/res/shop/combine_config.cfg.bin";
+                c.kind = 1;
+                FileStore st(base, up);
+                c.size = uint32_t(st.SizeOf(c.path));
+                v.ents.push_back(c);
+                CHECK(restoreOk(BuildSav(v, false), snapB, "古い形の保存"));
+            }
+            // 今 d1 は snapB
+
+            // (7) 本体だけ ⇔ 更新データあり の取り違えは読まない
+            CHECK(mustFail(savB, "更新データの有無の取り違え", up ? nullptr : &update));
+
+            // (8) 表が入りきらない: どの表でも、何も書かずに noRoom（fa は保存と違う中身にしておく。同じだと書いても分からない）
+            CHECK(diff(q3, d1.c_str(), du.c_str()));
+            {
+                Sav v0;
+                CHECK(ParseSav(savB, v0));
+                for (size_t k = 0; k < v0.ents.size(); k++) {
+                    if (v0.ents[k].kind != 0) continue;
+                    Sav v = v0;
+                    v.ents[k].data.resize(v.ents[k].data.size() + 4 * 1024 * 1024, 0);
+                    v.ents[k].size = uint32_t(v.ents[k].data.size());
+                    const std::string what = "入りきらない表 " + v.ents[k].path;
+                    CHECK(mustFail(BuildSav(v), what.c_str(), up, true));
+                }
+            }
+            CHECK(restoreOk(savB, snapB, "入りきらない表の後で戻す"));
+            // (9) 形の壊れ（CRC は合わせてある）
+            {
+                Sav v0;
+                CHECK(ParseSav(savB, v0));
+                auto bigAt = [&](Sav &v) -> SavEnt & { for (SavEnt &e : v.ents) if (e.path == kBig) return e; return v.ents[0]; };
+                Sav v;
+                v = v0; for (size_t k = 0; k < v.ents.size(); k++) if (v.ents[k].kind == 0) { v.ents.erase(v.ents.begin() + k); break; }
+                CHECK(mustFail(BuildSav(v), "表が足りない", up));
+                v = v0; v.ents.push_back(v0.ents[0]);
+                CHECK(mustFail(BuildSav(v), "同じファイルが 2 回", up));
+                v = v0; v.ents.push_back(bigAt(v0));
+                CHECK(mustFail(BuildSav(v), "同じマップ・ショップが 2 回", up));
+                v = v0; v.ents[0].path = "data/res/nothing.cfg.bin";
+                CHECK(mustFail(BuildSav(v), "知らない表", up));
+                v = v0; bigAt(v).path = "data/big.bin";
+                CHECK(mustFail(BuildSav(v), "その場で書き換えないファイル", up));
+                v = v0; bigAt(v).kind = 2;
+                CHECK(mustFail(BuildSav(v), "知らない種類", up));
+                v = v0; bigAt(v).size = 80004;
+                CHECK(mustFail(BuildSav(v), "大きさが違う", up));
+                v = v0; bigAt(v).runs.push_back({80000, Bytes(4, 1)});
+                CHECK(mustFail(BuildSav(v), "塊がはみ出す", up));
+                v = v0; bigAt(v).runs.push_back({0xFFFFFFF0u, Bytes(32, 1)});
+                CHECK(mustFail(BuildSav(v), "塊の位置があふれる", up));
+                {
+                    Bytes b = BuildSav(v0);
+                    b.erase(b.end() - 8, b.end() - 4);   // END! を消す
+                    CHECK(mustFail(b, "END! が無い", up));
+                    b = BuildSav(v0);
+                    b.push_back(0);
+                    CHECK(mustFail(b, "後ろにゴミ", up));
+                    b = BuildSav(v0);
+                    b.back() ^= 1;
+                    CHECK(mustFail(b, "CRC 違い", up));
+                }
+                // 保存に無いマップ・ショップは元に戻る
+                v = v0;
+                for (size_t k = 0; k < v.ents.size(); k++) if (v.ents[k].path == kBig) { v.ents.erase(v.ents.begin() + k); break; }
+                std::vector<Bytes> want = snapB;
+                want[base.Find(kBig)] = bigOrig;
+                CHECK(restoreOk(BuildSav(v), want, "保存に無いファイル"));
+                CHECK(restoreOk(savB, snapB, "元の保存に戻す"));
+            }
+            // (10) 途中で切れた保存・1 ビット違う保存は、どこが壊れていても読まない（fa はそのまま）
+            {
+                const size_t n = savB.size();
+                size_t tried = 0;
+                for (size_t cut = 0; cut < n; cut++) {
+                    if (!(cut < 300 || n - cut < 300 || cut % 97 == 0)) continue;
+                    if (cut == n - 4) continue;   // CRC だけ無いのは古い形として読める（中身は全部ある）
+                    Bytes b(savB.begin(), savB.begin() + cut);
+                    char what[64]; std::snprintf(what, sizeof what, "%zu バイトで切れた保存", cut);
+                    CHECK(mustFail(b, what, up));
+                    tried++;
+                }
+                for (size_t pos = 0; pos < n; pos++) {
+                    if (!(pos < 300 || n - pos < 300 || pos % 61 == 0)) continue;
+                    Bytes b = savB;
+                    b[pos] ^= uint8_t(1u << (pos % 8));
+                    char what[64]; std::snprintf(what, sizeof what, "%zu バイト目が違う保存", pos);
+                    CHECK(mustFail(b, what, up));
+                    tried++;
+                }
+                std::printf("  壊れた保存 %zu 通り: 全部読まず、fa もそのまま\n", tried);
+            }
+            // (11) CRC を合わせた 1 バイトの書き換え: 落ちない。読まなかった時は fa がそのまま
+            {
+                const size_t n = savB.size();
+                size_t ok = 0, ng = 0;
+                for (size_t pos = 0; pos + 4 < n; pos += (pos < 400 ? 1 : 173)) {
+                    for (uint8_t x : {uint8_t(0x01), uint8_t(0x80), uint8_t(0xFF)}) {
+                        Bytes b = savB;
+                        b[pos] ^= x;
+                        const uint32_t c = TestCrc(b.data(), n - 4);
+                        for (int k = 0; k < 4; k++) b[n - 4 + k] = uint8_t(c >> (8 * k));
+                        const Bytes faBefore = FileBytes(d1);
+                        bool noRoom = false;
+                        if (doRestore(b, noRoom, up)) {
+                            ok++;
+                            CHECK(restoreOk(savB, snapB, "書き換えの後で戻す"));
+                        } else {
+                            ng++;
+                            if (FileBytes(d1) != faBefore) { std::printf("NG %zu バイト目 ^%02x: 失敗したのに fa が変わった（%s）\n", pos, x, err.c_str()); return 1; }
+                        }
+                    }
+                }
+                std::printf("  CRC を合わせた書き換え: 読んだ %zu / 読まない %zu\n", ok, ng);
+            }
+            CHECK(restoreOk(savA, before, "最初の保存に戻す"));
         }
         std::printf("OK 差分の作り直し（%s）\n", withUpd ? "更新データあり" : "本体だけ");
     }

@@ -246,6 +246,12 @@ bool FileStore::ReplaceTables(OutFa &out, bool &noRoom, std::string &error) {
     }
     std::vector<uint64_t> rooms;
     if (!out.Rooms(idx, rooms)) { noRoom = true; error = "前に作った fa の並びを読めません"; return false; }
+    // 1 つでも入りきらなければ、何も書かずにやめる
+    for (size_t k = 0; k < keys.size(); k++) {
+        auto it = _changed.count(keys[k]) ? _cache.find(keys[k]) : _cache.end();
+        const uint64_t size = it != _cache.end() ? it->second.size() : SizeOf(keys[k]);
+        if (size > rooms[k]) { noRoom = true; error = "前に作った fa に入りきりません: " + keys[k]; return false; }
+    }
     for (size_t k = 0; k < keys.size(); k++) {
         Bytes orig;
         const Bytes *data = nullptr;

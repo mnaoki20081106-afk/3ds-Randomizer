@@ -81,6 +81,7 @@ base_files = {
     'data/res/map/territory_0.01j.cfg.bin': territory,
     'data/res/shop/shop_shpN024.cfg.bin': shop(2),
     'data/res/shop/shop_shpN024_0.01n.cfg.bin': shop(3),
+    'data/res/shop/shop_big.cfg.bin': bytes((i * 7) & 0xff for i in range(80003)),   # 保存の塊の境目を試す（ショップとしては読まない）
     'data/res/map/t101d01/t101d01.pck': b'OLD-PCK',   # 更新データ側が新しい
     'data/res/map/t131g00/t131g00.pck': t131,
     'data/res/text/chara_text_ja.cfg.bin': b'text' * 100,
