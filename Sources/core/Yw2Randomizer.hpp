@@ -135,6 +135,10 @@ private:
     std::map<int, const Bytes *> _baseEntries, _updateEntries;   // 変えたファイルだけ（ファイル番号 → 中身）
 };
 
+// 一時的な修正: 前の版（v0.2.21 まで）で作った chara_param の属性ダメージの「種類」を直す。値（ランダム化の中身）は変えない。
+// 値が整数 1（等倍）の欄は種類を整数に、それ以外（小数のビット）は種類を小数にする。直した妖怪の数を返す。形が違えば -1
+int FixAttributeTypes(Bytes &param);
+
 class Yw2Randomizer {
 public:
     Yw2Randomizer(FileStore &files, const Options &opt) : _files(&files), _opt(opt), _rng(opt.seed) {}

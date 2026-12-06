@@ -118,6 +118,38 @@ int main(int, char **argv) {
             CHECK(((e[5 + 2] >> 0) & 3) == 1);   // ほかの欄（8 番目の値）は整数のまま
         }
         CHECK(floats > 0);
+
+        // 一時的な修正: 前の版の形（種類は整数のまま・等倍は整数 1）にした物を直すと、ゲームが読む値が今の版と同じになる
+        auto value = [](const uint8_t *e, int k) {
+            const int t = (e[5 + (22 + k) / 4] >> ((22 + k) % 4 * 2)) & 3;
+            uint32_t raw = RdU32(e + 108 + k * 4);
+            float f;
+            std::memcpy(&f, &raw, 4);
+            return t == 1 ? float(int32_t(raw)) : f;
+        };
+        Bytes old = a;
+        for (int i = 0; i < n; i++) {
+            uint8_t *e = old.data() + pm + 12 + i * 232;
+            for (int k = 22; k < 28; k++) {
+                uint8_t &tb = e[5 + k / 4];
+                const int sh = k % 4 * 2;
+                if (((tb >> sh) & 3) != 2) continue;
+                float f;
+                std::memcpy(&f, e + 108 + (k - 22) * 4, 4);
+                if (f == 1.0f) WrU32(e + 108 + (k - 22) * 4, 1);
+                tb = uint8_t((tb & ~(3 << sh)) | (1 << sh));
+            }
+        }
+        int broken = 0;
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < 6; k++) broken += value(old.data() + pm + 12 + i * 232, k) != value(a.data() + pm + 12 + i * 232, k);
+        CHECK(broken > 0);   // 前の版の形では、値が大きく狂っている（999 ダメージの元）
+        CHECK(FixAttributeTypes(old) == floats);
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < 6; k++) CHECK(value(old.data() + pm + 12 + i * 232, k) == value(a.data() + pm + 12 + i * 232, k));
+        CHECK(FixAttributeTypes(old) == 0);   // 2 回やっても変わらない
+        Bytes junk(100, 0);
+        CHECK(FixAttributeTypes(junk) == -1);
     }
     // 固定妖怪のレベル（20 → 30）は本体側・更新データ側の両方
     CHECK(ReadPath(ob, "data/res/battle/common_enc_0.03a.cfg.bin", a) && ReadPath(ou, "data/res/battle/common_enc_0.03a.cfg.bin", b) && a == b);

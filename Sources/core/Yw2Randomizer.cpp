@@ -53,7 +53,7 @@ float AttrToFloat(uint32_t v) {
 }
 
 // cfg.bin の 1 項目: [CRC 4][値の数 1][値の種類 2 ビットずつ（下位から）][4 バイトそろえ][値 4 バイトずつ]。
-// 種類 1 = 整数・2 = 小数。ゲーム（code.bin 0x241cb0 など）は種類を見て読み方を変え、小数で読む欄が「整数」だと
+// 種類 1 = 整数・2 = 小数。ゲーム（code.bin 0x4d1378 の CHARA_PARAM_INFO の読み込み）は種類を見て読み方を変え、小数で読む欄が「整数」だと
 // 中身のビットを整数として読んで小数に直す。だから小数を書く欄は種類も 2 にしないといけない（元の exe はしていない）
 int FieldTypeBit(const uint8_t *e, size_t entrySize, size_t valueOffset, size_t &byteAt) {
     const int cnt = e[4];
@@ -1026,5 +1026,35 @@ std::string Yw2Randomizer::Log() const {
     std::string s;
     WriteLog([&](const char *t) { s += t; });
     return s;
+}
+
+// ゲーム（code.bin 0x4d1378、CHARA_PARAM_INFO を読む所）は、項目の 23〜28 番目の値（+108〜+128）を小数として読む。
+// 種類が整数なら中身を整数として読んで小数に直す（vcvt.f32.s32）、小数ならそのまま
+int FixAttributeTypes(Bytes &param) {
+    Table pt;
+    if (!pt.Find(param, kParamMagic, kParamSize)) return -1;
+    if (pt.start + size_t(pt.count) * kParamSize > param.size()) return -1;
+    int fixed = 0;
+    for (int i = 0; i < pt.count; i++) {
+        uint8_t *e = param.data() + pt.start + i * kParamSize;
+        size_t at[6];
+        int sh[6];
+        for (int a = 0; a < 6; a++) {
+            sh[a] = FieldTypeBit(e, kParamSize, 108 + a * 4, at[a]);
+            if (sh[a] < 0) return -1;
+            const int cur = (e[at[a]] >> sh[a]) & 3;
+            if (cur != 1 && cur != 2) return -1;
+        }
+        bool changed = false;
+        for (int a = 0; a < 6; a++) {
+            const int want = RdU32(e + 108 + a * 4) == 1 ? 1 : 2;
+            const int cur = (e[at[a]] >> sh[a]) & 3;
+            if (cur == want) continue;
+            e[at[a]] = uint8_t((e[at[a]] & ~(3 << sh[a])) | (want << sh[a]));
+            changed = true;
+        }
+        if (changed) fixed++;
+    }
+    return fixed;
 }
 } // namespace rnd

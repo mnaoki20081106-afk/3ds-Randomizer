@@ -25,7 +25,8 @@ constexpr const char *kPluginDir = "/luma/plugins/0004000000155100";   // 3gx �
 constexpr u64 kBaseTitle = 0x0004000000155100ULL;
 // 更新データ: 0004000E00155100（RomFS は自分の RomFS の種類 5 で開く）
 constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
-constexpr const char *kReadySuffix = ".ready";   // .tmp を次の起動時に入れ替える印
+constexpr const char *kReadySuffix = ".ready";
+constexpr const char *kFixSuffix = ".fixattr";   // 属性ダメージの修正を次の起動時にやる印（一時的）   // .tmp を次の起動時に入れ替える印
 constexpr const char *kUpdateDir = "/luma/titles/0004000E00155100/romfs";
 constexpr const char *kFaName = "yw2_a.fa";
 
@@ -793,6 +794,65 @@ bool Generate() {
     return true;
 }
 
+// 一時的な修正: 前の版（v0.2.21 まで）で作った fa の、属性ダメージの種類だけ直す（999 ダメージのバグ）。
+// ランダム化の中身は変えないので、遊んでいたセーブデータはそのまま使える。
+// 戻り値: 1 = 直した / 0 = 直す所が無かった / -1 = 開けない（ゲームが使用中など） / -2 = 失敗
+static int RepairAttrFa(const std::string &path, int &fixed, std::string &error) {
+    fixed = 0;
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0))) return -1;
+    struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{h};
+    SdRwFile f(h);
+    rnd::Arc0 arc;
+    if (!arc.Open(f, error)) { error = "fa を読めません: " + error; return -2; }
+    const int idx = arc.Find("data/res/character/chara_param_0.03a.cfg.bin");
+    rnd::Bytes b;
+    if (idx < 0 || !arc.ReadFile(idx, b)) { error = "chara_param を読めません"; return -2; }
+    fixed = rnd::FixAttributeTypes(b);
+    if (fixed < 0) { error = "chara_param の形が想定と違うので、直しませんでした"; return -2; }
+    if (fixed == 0) return 0;
+    if (!f.WriteAt(arc.DataOffset() + arc.FileAt(idx).offset, b.data(), b.size())) { error = "SD に書けません"; return -2; }
+    return 1;
+}
+
+void RepairAttributes() {
+    if (!(MessageBox("属性ダメージのバグを直す（一時的）",
+                     "前の版（v0.2.21 まで）で作った fa の、属性ダメージの\n"
+                     "「整数・小数の種類」だけを直します（妖術で 999 ダメージになるバグ）。\n"
+                     "ランダム化の中身は変えないので、今のセーブデータのまま遊べます。\n"
+                     "よろしいですか？", DialogType::DialogYesNo))()) return;
+    fsInit();
+    std::string msg, error;
+    if (OpenSd()) {
+        const std::string path = Join(kBaseDir, kFaName);
+        std::string target = path;
+        if (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(path + ".tmp") > 0) target = path + ".tmp";   // 入れ替え待ちの方
+        if (SdFileSize(target) <= 0) {
+            msg = "生成した fa がありません";
+        } else {
+            int fixed = 0;
+            const int r = RepairAttrFa(target, fixed, error);
+            if (r == 1) msg = Utils::Format("直しました（%d 体）\nゲームを起動し直すと反映されます", fixed);
+            else if (r == 0) msg = "直す所はありませんでした（すでに直っています）";
+            else if (r == -1) {
+                Handle h;
+                const std::string mark = path + kFixSuffix;
+                if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, mark.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+                    FSFILE_Close(h);
+                    msg = "ゲームが fa を使っているので、次にゲームを起動した時に直します";
+                } else {
+                    msg = "fa を開けませんでした";
+                }
+            } else msg = "直せませんでした: " + error;
+        }
+        CloseSd();
+    } else {
+        msg = "SD を開けません";
+    }
+    fsExit();
+    MessageBox("属性ダメージのバグを直す", msg)();
+}
+
 void ApplyPendingFa() {
     fsInit();
     if (OpenSd()) {
@@ -800,6 +860,12 @@ void ApplyPendingFa() {
         if (SdFileSize(mark) >= 0 && SdFileSize(tmp) > 0) {
             SdDelete(path);
             if (R_SUCCEEDED(RenameSd(tmp, path))) SdDelete(mark);
+        }
+        // 一時的: 属性ダメージの修正を頼まれていたら、ゲームが fa を開く前にやる
+        if (SdFileSize(path + kFixSuffix) >= 0) {
+            int fixed = 0;
+            std::string error;
+            if (RepairAttrFa(path, fixed, error) != -1) SdDelete(path + kFixSuffix);
         }
         CloseSd();
     }
@@ -817,6 +883,7 @@ bool RemoveGenerated() {
             if (SdFileSize(p) >= 0) { SdDelete(p); removed++; }
             SdDelete(p + ".tmp");
             SdDelete(p + kReadySuffix);
+            SdDelete(p + kFixSuffix);
         }
         CloseSd();
     }

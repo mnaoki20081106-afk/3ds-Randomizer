@@ -48,6 +48,8 @@ namespace App {
     bool RemoveGenerated();
     // 生成中に入れ替えられなかった fa を入れ替える（ゲームが fa を開く前、PatchProcess で呼ぶ）
     void ApplyPendingFa();
+    // 一時的: 前の版で作った fa の属性ダメージの種類だけ直す（999 ダメージのバグ。ランダム化の中身は変えない）
+    void RepairAttributes();
 
     // メニューの項目
     void OpenScreenEntry(CTRPluginFramework::MenuEntry *entry);
