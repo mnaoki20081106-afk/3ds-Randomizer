@@ -116,6 +116,7 @@ $(OUTPUT).3gx : $(OFILES)
 #---------------------------------------------------------------------------------
 	@echo creating $(notdir $@)
 	@if $(PREFIX)nm $(word 1, $^) | grep -q __wrap__ZN18CTRPluginFramework4Icon10DrawFolder; then echo "folder icon: replaced"; else echo "folder icon: NOT replaced (DrawFolder not called from outside)"; fi
+	@if grep -q 'libctrpf.a(KeyboardImpl' $(OUTPUT).map; then echo "japanese keyboard: NOT used (library KeyboardImpl linked)"; elif $(PREFIX)nm $(word 1, $^) | grep -q _RunJapanese; then echo "japanese keyboard: used"; else echo "japanese keyboard: NOT used"; fi
 	@3gxtool -s -d $(word 1, $^) $(TOPDIR)/$(PLGINFO) $@
 
 -include $(DEPENDS)
