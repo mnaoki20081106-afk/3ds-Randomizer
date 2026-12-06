@@ -30,9 +30,29 @@ jobs:
       - name: Compare with the release
         run: |
           curl -sL "https://github.com/${{ github.repository }}/releases/download/${{ inputs.ref }}/latest.txt" || true
-      - name: addr2line
+      - name: Find functions in the map
         run: |
-          for a in ${{ inputs.addresses }}; do
-            echo "== 0x$a"
-            $DEVKITARM/bin/arm-none-eabi-addr2line -fCipe 3ds-Randomizer.elf "0x$a"
-          done
+          # -ffunction-sections なので、マップには関数ごとに「.text.<名前>  アドレス  大きさ  .o」が並ぶ
+          python3 - 3ds-Randomizer.map ${{ inputs.addresses }} <<'PY'
+          import re, subprocess, sys
+          lines = open(sys.argv[1], errors='replace').read().splitlines()
+          syms = []
+          pend = None
+          for ln in lines:
+              m = re.match(r'^ (\.text\S*|\.rodata\S*)\s*$', ln)
+              if m: pend = m.group(1); continue
+              m = re.match(r'^ (\.text\S*)?\s+0x([0-9a-f]{8})\s+0x([0-9a-f]+)\s+(\S+)', ln)
+              if m:
+                  name = m.group(1) or pend
+                  if name: syms.append((int(m.group(2), 16), int(m.group(3), 16), name, m.group(4)))
+                  pend = None
+          for a in sys.argv[2:]:
+              v = int(a, 16)
+              hit = [s for s in syms if s[0] <= v < s[0] + s[1]]
+              for addr, size, name, obj in hit:
+                  fn = name.split('.', 2)[-1]
+                  try: fn = subprocess.run(['c++filt', fn], capture_output=True, text=True).stdout.strip() or fn
+                  except Exception: pass
+                  print(f'0x{v:08X}: {fn} +0x{v-addr:X}  ({obj.split("/")[-1]})')
+              if not hit: print(f'0x{v:08X}: (見つからない)')
+          PY
