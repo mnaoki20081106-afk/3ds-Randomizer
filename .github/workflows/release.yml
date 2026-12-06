@@ -1,0 +1,61 @@
+name: Release
+
+# VERSION ファイルを書き換えて main に push する（またはタグ v* を push する／手動実行する）と、
+# ビルドして Release に 3ds-Randomizer.3gx と latest.txt を上げる
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container:
+      image: pablomk7/libctrpf:0.7.4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide version
+        id: ver
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VER="${GITHUB_REF_NAME}"
+          else
+            VER="$(tr -d ' \r\n' < VERSION)"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Release ${VER}"
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make VERSION="${{ steps.ver.outputs.version }}"
+      - name: Build external updater
+        run: sh tools/ext/updater/build.sh
+      - name: Make latest.txt
+        run: |
+          # 1行目=バージョン、2行目=SHA-256、3行目=サイズ（プラグインの更新機能が読む）
+          printf '%s\n%s\n%s\n' "${{ steps.ver.outputs.version }}" \
+            "$(sha256sum 3ds-Randomizer.3gx | cut -d' ' -f1)" \
+            "$(stat -c%s 3ds-Randomizer.3gx)" > latest.txt
+          # 追加データ: 置き場所<TAB>SHA-256<TAB>サイズ
+          printf 'ext/%s\t%s\t%s\n' updater.bin "$(sha256sum ext/updater.bin | cut -d' ' -f1)" "$(stat -c%s ext/updater.bin)" > data-manifest.txt
+          cat data-manifest.txt
+          cat latest.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "true"
+          files: |
+            3ds-Randomizer.3gx
+            3ds-Randomizer.elf
+            latest.txt
+            data-manifest.txt
+            ext/updater.bin
+          generate_release_notes: true

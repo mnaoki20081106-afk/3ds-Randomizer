@@ -1,0 +1,30 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: pablomk7/libctrpf:0.7.4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make VERSION="dev-$(git rev-parse --short HEAD)"
+      - name: Build external updater
+        run: sh tools/ext/updater/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3ds-Randomizer
+          path: |
+            3ds-Randomizer.3gx
+            3ds-Randomizer.map
+            ext/updater.bin

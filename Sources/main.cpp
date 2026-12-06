@@ -1,0 +1,51 @@
+#include <3ds.h>
+
+#include <CTRPluginFramework.hpp>
+
+#include "Updater.hpp"
+
+// PLUGIN_VERSION ("v0.1.0") の数字を最初の画面のバージョン表示に使う
+static constexpr int VerPart(const char *v, int idx)
+{
+    int part = 0, n = 0; bool in = false;
+    for (; *v; ++v) {
+        if (*v >= '0' && *v <= '9') { n = n * 10 + (*v - '0'); in = true; }
+        else if (in) { if (part == idx) return n; ++part; n = 0; in = false; }
+    }
+    return (in && part == idx) ? n : 0;
+}
+
+namespace CTRPluginFramework {
+using namespace SW;
+
+// This function is called before main and before the game starts
+void PatchProcess(FwkSettings &settings) {}
+
+// プロセス終了時
+void OnProcessEvent(Process::Event event) {
+    if (event == Process::Event::EXIT)
+        Updater::Shutdown();
+}
+
+static void InitMenu(PluginMenu &menu) {
+    MenuFolder *settings = new MenuFolder("設定");
+    *settings += new MenuEntry("3gxを更新", nullptr, Updater::Run,
+                               std::string("GitHub Releases から最新版を取得して差し替える\n今のバージョン: ") + PLUGIN_VERSION);
+    menu += settings;
+}
+
+int main(void) {
+    PluginMenu *menu = new PluginMenu("3ds-Randomizer", VerPart(PLUGIN_VERSION, 0), VerPart(PLUGIN_VERSION, 1), VerPart(PLUGIN_VERSION, 2),
+                                      std::string("妖怪ウォッチ2 真打 (JP) 用ランダマイザー\nバージョン: ") + PLUGIN_VERSION +
+                                          "\nhttps://github.com/mnaoki20081106-afk/3ds-Randomizer");
+    menu->SynchronizeWithFrame(true);
+    menu->ShowWelcomeMessage(false);
+
+    InitMenu(*menu);
+    Process::SetProcessEventCallback(OnProcessEvent);
+
+    menu->Run();
+    delete menu;
+    return 0;
+}
+} // namespace CTRPluginFramework
