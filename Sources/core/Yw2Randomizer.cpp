@@ -129,8 +129,17 @@ bool FileStore::Load(const std::string &path, Bytes &out) const {
     return _base.ReadFile(bi, out);
 }
 
-void FileStore::Patch(const std::string &path, size_t offset, const Bytes &data) {
-    _patches[Key(path)].emplace_back(offset, data);
+void FileStore::Patch(const std::string &path, size_t offset, uint32_t value) {
+    _patches[Key(path)].push_back({uint32_t(offset), value});
+}
+
+Bytes *FileStore::Need(const std::string &path, const char *what, std::string &error) {
+    if (Bytes *b = Get(path)) return b;
+    char buf[160];
+    if (!Has(path)) std::snprintf(buf, sizeof buf, "%sのファイルが fa にありません", what);
+    else std::snprintf(buf, sizeof buf, "%sを読むメモリが足りません（%u KB のファイル）", what, unsigned(SizeOf(path) / 1024));
+    error = std::string(buf) + "\n" + Key(path);
+    return nullptr;
 }
 
 void FileStore::Forget(const std::string &path) {
@@ -725,16 +734,12 @@ bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &) {
                 } else if (y->isStatic && !stat.empty()) {
                     id = stat[_rng.Next(0, int(stat.size()))];
                 }
-                Bytes v(8);
-                WrU32(v.data(), id);
-                WrU32(v.data() + 4, uint32_t(ScaleLevel(level, _opt.wildLevelPct)));
-                _files.Patch(pckPath, ent.offset + at + 8, v);
+                _files.Patch(pckPath, ent.offset + at + 8, id);
+                _files.Patch(pckPath, ent.offset + at + 12, uint32_t(ScaleLevel(level, _opt.wildLevelPct)));
             } else {
                 uint32_t item = RdU32(sub.data() + at + 8);
                 if (!InTable(yw2::kItems, yw2::kItemsCount, item)) continue;
-                Bytes v(4);
-                WrU32(v.data(), RandomItem());
-                _files.Patch(pckPath, ent.offset + at + 8, v);
+                _files.Patch(pckPath, ent.offset + at + 8, RandomItem());
             }
         }
         maps++;
@@ -758,15 +763,15 @@ bool Yw2Randomizer::RandomizeShop(std::string &) {
     for (const std::string &name : _files.FilesIn("data/res/shop/")) {
         if (name.compare(0, 8, "shop_shp") != 0) continue;
         const std::string path = "data/res/shop/" + name;
-        Bytes *data = _files.Get(path);
+        // ファイル丸ごとは残さず、書き換える位置と値だけを持つ（店が多いのでメモリ節約）
+        Bytes data;
         Table t;
-        if (!data || !t.Find(*data, kShopMagic, kShopSize, 12) || t.count == 0) { _files.Forget(path); continue; }
+        if (!_files.Load(path, data) || !t.Find(data, kShopMagic, kShopSize, 12) || t.count == 0) continue;
         for (int i = 0; i < t.count; i++) {
-            uint8_t *e = data->data() + t.start + i * kShopSize;
-            uint32_t item = RdU32(e + 12);
-            if (InTable(yw2::kItems, yw2::kItemsCount, item) && !keep.count(item)) WrU32(e + 12, RandomItem());
+            const size_t at = t.start + i * kShopSize + 12;
+            uint32_t item = RdU32(data.data() + at);
+            if (InTable(yw2::kItems, yw2::kItemsCount, item) && !keep.count(item)) _files.Patch(path, at, RandomItem());
         }
-        _files.MarkChanged(path);
         shops++;
     }
     char buf[64];
@@ -776,9 +781,16 @@ bool Yw2Randomizer::RandomizeShop(std::string &) {
 }
 
 bool Yw2Randomizer::RandomizeCrank(std::string &error) {
-    Bytes *data = _files.Get(kCapsule);
+    Bytes *data = _files.Need(kCapsule, "ガシャの表", error);
+    if (!data) return false;
     Table t;
-    if (!data || !t.Find(*data, kCapsuleMagic, kCapsuleSize)) { error = "ガシャの表が読めません"; return false; }
+    if (!t.Find(*data, kCapsuleMagic, kCapsuleSize)) {
+        char b[96];
+        std::snprintf(b, sizeof b, "ガシャの表の形が想定と違います（%u バイト / 目印 %s）", unsigned(data->size()),
+                      FindU32(*data, kCapsuleMagic, 16) >= 0 ? "あり" : "なし");
+        error = b;
+        return false;
+    }
     std::vector<uint32_t> scout = Ids(true);
     for (int i = 0; i < t.count; i++) {
         uint8_t *e = data->data() + t.start + i * kCapsuleSize;
@@ -809,13 +821,11 @@ bool Yw2Randomizer::FixStory(std::string &error) {
     }
     for (auto [path, off] : {std::pair<const char *, size_t>{"data/res/shop/shop_shpN024.cfg.bin", 148},
                              std::pair<const char *, size_t>{"data/res/shop/shop_shpN024_0.01n.cfg.bin", 252}}) {
-        if (Bytes *s = _files.Get(path)) { WrU32(*s, off, kQuestItem); _files.MarkChanged(path); }
+        if (_files.Has(path) && off + 4 <= _files.SizeOf(path)) _files.Patch(path, off, kQuestItem);   // ショップのランダム化と同じく書き換えで
     }
     const char *pck = "data/res/map/t131g00/t131g00.pck";
     if (_files.Has(pck)) {
-        Bytes v(4);
-        WrU32(v.data(), kFidgephant);
-        for (size_t off : {8052u, 8088u, 8124u, 8160u, 9852u, 9888u, 10104u}) _files.Patch(pck, off, v);
+        for (size_t off : {8052u, 8088u, 8124u, 8160u, 9852u, 9888u, 10104u}) _files.Patch(pck, off, kFidgephant);
     }
     return true;
 }

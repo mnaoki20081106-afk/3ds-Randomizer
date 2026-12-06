@@ -26,8 +26,13 @@ struct Arc0Dir {
     int32_t dirNameStart;
 };
 
-// 一部分の書き換え（ファイルの先頭からの位置と、新しいバイト列）
-using Arc0Patches = std::vector<std::pair<size_t, Bytes>>;
+// 一部分の書き換え（ファイルの先頭からの位置と、新しい 4 バイトの値）。
+// 何千件にもなるので、1 件 8 バイトで持つ（小さな配列を件数分作ると、管理の分でメモリが足りなくなる）
+struct Arc0Patch {
+    uint32_t offset;
+    uint32_t value;
+};
+using Arc0Patches = std::vector<Arc0Patch>;
 
 // 書き出し時の、1 ファイル分の中身
 struct Arc0Content {

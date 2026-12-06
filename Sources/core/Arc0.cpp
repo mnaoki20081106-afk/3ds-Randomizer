@@ -354,11 +354,11 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
                 if (!src->Read(from, buf.data(), step)) { error = "読み込みに失敗しました: " + PathOf(int(i)); return false; }
                 if (c.patches) {
                     const uint64_t rel = sizes[i] - left;   // このかたまりのファイル内での位置
-                    for (const auto &p : *c.patches) {
-                        const uint64_t ps = p.first, pe = p.first + p.second.size();
-                        const uint64_t s = ps > rel ? ps : rel, e = pe < rel + step ? pe : rel + step;
-                        if (s < e) std::memcpy(buf.data() + (s - rel), p.second.data() + (s - ps), size_t(e - s));
-                    }
+                    for (const Arc0Patch &p : *c.patches)
+                        for (uint32_t k = 0; k < 4; k++) {   // かたまりの境目をまたぐこともあるので 1 バイトずつ
+                            const uint64_t pos = uint64_t(p.offset) + k;
+                            if (pos >= rel && pos < rel + step) buf[size_t(pos - rel)] = uint8_t(p.value >> (8 * k));
+                        }
                 }
                 if (!out.Write(buf.data(), step)) { error = "書き込みに失敗しました"; return false; }
                 from += step;

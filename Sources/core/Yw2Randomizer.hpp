@@ -93,7 +93,9 @@ public:
     // Get で取った中身を書き換えたことにする
     void MarkChanged(const std::string &path) { _changed.insert(Key(path)); }
     // 大きいファイルの一部を書き換える（中身は書き出す時に作る）
-    void Patch(const std::string &path, size_t offset, const Bytes &data);
+    void Patch(const std::string &path, size_t offset, uint32_t value);
+    // ファイルが無い / メモリが足りない を見分けた Get。失敗したら error に理由を入れて nullptr
+    Bytes *Need(const std::string &path, const char *what, std::string &error);
     // 変えていないものを忘れる（メモリ節約）
     void Forget(const std::string &path);
     std::vector<std::string> SubFolders(const std::string &dir) const;
