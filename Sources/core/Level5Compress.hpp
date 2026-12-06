@@ -1,0 +1,10 @@
+// Level-5 の圧縮（先頭 4 バイト: 下位 3 ビット=方式、残り=展開後の大きさ）の展開
+#pragma once
+#include "Bytes.hpp"
+
+namespace rnd {
+// 展開に失敗したら false
+bool Level5Decompress(const uint8_t *data, size_t size, Bytes &out);
+// 無圧縮（方式 0）で包む
+Bytes Level5WrapNone(const Bytes &raw);
+} // namespace rnd

@@ -2,6 +2,7 @@
 
 #include <CTRPluginFramework.hpp>
 
+#include "App.hpp"
 #include "Reboot.hpp"
 #include "RomfsTest.hpp"
 #include "Updater.hpp"
@@ -30,6 +31,15 @@ void OnProcessEvent(Process::Event event) {
 }
 
 static void InitMenu(PluginMenu &menu) {
+    menu += new MenuEntry("ランダマイザー（設定して生成）", nullptr, App::OpenScreenEntry,
+                          "元の exe と同じ項目を選んで、ランダム化した yw2_a.fa を作る。\n"
+                          "作った fa は Luma の LayeredFS の場所に置くので、起動し直せばそのまま遊べる。\n"
+                          "L/R でタブ、↑↓で項目、←→で値、START で生成");
+    menu += new MenuEntry("今の設定ですぐ生成", nullptr, App::GenerateEntry,
+                          "設定画面を開かずに、前回の設定（settings.txt）で fa を作る");
+    menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
+                          "/luma/titles/ に置いた yw2_a.fa を消して、元のゲームに戻す");
+
     MenuFolder *test = new MenuFolder("テスト");
     *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
                            "ゲームの RomFS から yw2_a.fa を探して、大きさ・先頭・読み込み速度を表示する。\n"

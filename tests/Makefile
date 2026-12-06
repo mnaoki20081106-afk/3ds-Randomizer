@@ -1,0 +1,12 @@
+# PC でコアの処理をテストする: make -C tests
+CXX ?= g++
+CORE := ../Sources/core
+SRC := $(CORE)/Inflate.cpp $(CORE)/Arc0.cpp $(CORE)/Level5Compress.cpp $(CORE)/Xpck.cpp $(CORE)/Yw2Randomizer.cpp $(CORE)/Yw2Tables.cpp
+FLAGS := -std=gnu++20 -O1 -Wall -Wextra -Wno-unused -fno-exceptions -fno-rtti -I$(CORE)
+all:
+	mkdir -p out
+	$(CXX) $(FLAGS) arc0_test.cpp $(SRC) -o out/arc0_test
+	for m in none lz10 zlib; do python3 make_arc0.py out/t_$$m.fa $$m && out/arc0_test out/t_$$m.fa out/t_$$m.out.fa || exit 1; done
+	$(CXX) $(FLAGS) yw2_test.cpp $(SRC) -o out/yw2_test
+	python3 make_yw2.py out/base.fa out/update.fa
+	out/yw2_test out/base.fa out/update.fa out/base.out.fa out/update.out.fa

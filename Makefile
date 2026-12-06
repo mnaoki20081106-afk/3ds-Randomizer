@@ -13,8 +13,8 @@ TARGET		:= 	3ds-Randomizer
 PLGINFO 	:= 	3ds-Randomizer.plgInfo
 
 BUILD		:= 	Build
-INCLUDES	:= 	Includes
-SOURCES 	:= 	Sources
+INCLUDES	:= 	Includes Sources/core Sources/ui
+SOURCES 	:= 	Sources Sources/core Sources/ui
 
 VERSION		?= 	$(shell git describe --tags --always 2>/dev/null)
 COMMIT		:= 	$(shell git rev-parse --short HEAD 2>/dev/null)

@@ -1,0 +1,149 @@
+// 妖怪ウォッチ2 真打 (JP) のランダマイザー本体。元の exe（YKWrandomizer 1.4.0.8 の日本語版）の処理を移したもの。
+// 本体の fa（と、あれば更新データの fa）を読み、変えるファイルだけをメモリに持って、書き出し時に差し替える。
+#pragma once
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include "Arc0.hpp"
+#include "Rng.hpp"
+
+namespace rnd {
+// 3 択の項目（元の exe の「変更しない / ランダム(進化連動) / 完全ランダム」）
+enum class Mode : uint8_t { Unchanged = 0, Follow = 1, Random = 2 };
+// 基本ステータスは「変更しない / 入れ替え / ランダム」
+enum class StatMode : uint8_t { Unchanged = 0, Shuffle = 1, Random = 2 };
+
+struct Options {
+    uint32_t seed = 0;
+    // 特性 (1)
+    Mode tribe = Mode::Unchanged;
+    Mode rank = Mode::Unchanged;
+    Mode rarity = Mode::Unchanged;
+    Mode attribute = Mode::Unchanged;   // 属性ダメージ
+    StatMode baseStat = StatMode::Unchanged;
+    bool drop = false;
+    bool expCurve = false;
+    // 特性 (2)
+    Mode attack = Mode::Unchanged;
+    Mode technique = Mode::Unchanged;
+    Mode inspirit = Mode::Unchanged;
+    Mode soultimate = Mode::Unchanged;
+    bool skill = false;
+    bool evolution = false;
+    bool newEvolution = false;
+    bool fusion = false;
+    bool soul = false;
+    bool scaleMoney = false;
+    bool scaleExp = false;
+    // 野生エリア
+    int bossStatPct = 0;
+    bool staticYokai = false;
+    int staticLevelPct = 0;
+    bool wild = false;
+    int wildLevelPct = 0;
+    // その他
+    bool legendary = false;
+    bool lockLegendary = false;
+    bool legendRequirement = false;
+    bool crank = false;
+    bool treasure = false;
+    bool shop = false;
+    bool avoidBlocked = false;
+    bool unlockUnscoutable = false;
+};
+
+struct Yokai {
+    uint32_t paramId = 0, baseId = 0, nameId = 0;
+    int rank = 0, tribe = 0;
+    int minStat[5] = {}, maxStat[5] = {};
+    float attr[6] = {};
+    uint32_t attack = 0, technique = 0, inspirit = 0, soultimate = 0, skill = 0;
+    int money = 0, exp = 0;
+    uint32_t drop[2] = {};
+    int dropRate[2] = {};
+    int expCurve = 0, evolveOffset = 0, medaliumOffset = 0;
+    uint32_t scoutableId = 0;
+    bool isLegendary = false, isRare = false, isBoss = false, isScoutable = false, isStatic = false, isClassic = false;
+};
+
+struct Evolution {
+    uint32_t base = 0, evolveTo = 0;
+    int level = 0;
+};
+
+struct Fusion {
+    bool baseIsItem = false, materialIsItem = false, evolveToIsItem = false, fusionIsItem = false;
+    uint32_t base = 0, material = 0, evolveTo = 0, fusionId = 0;
+};
+
+// 本体と更新データの fa をまとめて扱う。変えたファイルはここに持つ
+class FileStore {
+public:
+    FileStore(Arc0 &base, Arc0 *update) : _base(base), _update(update) {}
+    bool Has(const std::string &path) const { return _base.Find(path) >= 0; }
+    // 中身（更新データにあればそちら。元の exe の MergeUpdate と同じ）。無ければ nullptr
+    Bytes *Get(const std::string &path);
+    // 読むだけ（覚えない）。大きいマップの pck 用
+    bool Load(const std::string &path, Bytes &out) const;
+    // 一部だけ読む（更新データにあればそちら）。大きさは SizeOf
+    bool ReadRange(const std::string &path, size_t offset, void *buf, size_t size) const;
+    size_t SizeOf(const std::string &path) const;
+    // Get で取った中身を書き換えたことにする
+    void MarkChanged(const std::string &path) { _changed.insert(Key(path)); }
+    // 大きいファイルの一部を書き換える（中身は書き出す時に作る）
+    void Patch(const std::string &path, size_t offset, const Bytes &data);
+    // 変えていないものを忘れる（メモリ節約）
+    void Forget(const std::string &path);
+    std::vector<std::string> SubFolders(const std::string &dir) const;
+    std::vector<std::string> FilesIn(const std::string &dir) const { return _base.ListFolder(dir); }
+
+    // 書き出し用: その fa の index 番目のファイルの中身
+    Arc0Content ContentForBase(int index);
+    Arc0Content ContentForUpdate(int index);
+    size_t ChangedCount() const { return _changed.size() + _patches.size(); }
+
+private:
+    static std::string Key(const std::string &path);
+    Arc0 &_base;
+    Arc0 *_update;
+    std::map<std::string, Bytes> _cache;
+    std::set<std::string> _changed;
+    std::map<std::string, Arc0Patches> _patches;
+};
+
+class Yw2Randomizer {
+public:
+    Yw2Randomizer(FileStore &files, const Options &opt) : _files(files), _opt(opt), _rng(opt.seed) {}
+    // 全部の処理（元の exe の「ランダム化して保存」と同じ順番）。step(名前) は進み具合の表示用
+    bool Run(const std::function<void(const char *)> &step, std::string &error);
+    // ランダム化のログ（random_log.txt）
+    std::string Log() const;
+
+private:
+    bool LoadYokais(std::string &error);
+    bool SaveYokais(std::string &error);
+    void YokaiInheritance(const Yokai &oldY, Yokai &newY);
+    void RemoveUnscoutable();
+    bool RandomizeSoul(std::string &error);
+    bool RandomizeLegendary(std::string &error);
+    void RandomizeYokai();
+    bool RandomizeStatic(std::string &error);
+    bool RandomizeMaps(bool wild, std::string &error);   // wild=false で宝箱
+    bool RandomizeShop(std::string &error);
+    bool RandomizeCrank(std::string &error);
+    bool FixStory(std::string &error);
+    Yokai *FindYokai(uint32_t paramId);
+    std::vector<uint32_t> Ids(bool scoutable, bool rankE = false) const;
+    uint32_t RandomItem();
+    int ScaleLevel(int level, int pct) const;
+
+    FileStore &_files;
+    Options _opt;
+    Rng _rng;
+    std::vector<Yokai> _yokais;
+    std::vector<Evolution> _evolutions;
+    std::vector<Fusion> _fusions;
+    std::vector<std::string> _notes;   // ログに書く補足
+};
+} // namespace rnd

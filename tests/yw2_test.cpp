@@ -1,0 +1,82 @@
+// PC 用テスト: 偽の本体・更新データ fa を全部の項目でランダム化して書き出し、中身を確かめる
+#include <cstdio>
+#include "Arc0.hpp"
+#include "Yw2Randomizer.hpp"
+
+using namespace rnd;
+struct FileSource : Source {
+    FILE *f;
+    explicit FileSource(const char *p) { f = std::fopen(p, "rb"); }
+    ~FileSource() { if (f) std::fclose(f); }
+    bool Read(uint64_t off, void *b, size_t n) override { return std::fseek(f, long(off), SEEK_SET) == 0 && std::fread(b, 1, n, f) == n; }
+    uint64_t Size() override { std::fseek(f, 0, SEEK_END); return std::ftell(f); }
+};
+struct FileSink : Sink {
+    FILE *f;
+    explicit FileSink(const char *p) { f = std::fopen(p, "wb"); }
+    ~FileSink() { if (f) std::fclose(f); }
+    bool Write(const void *b, size_t n) override { return std::fwrite(b, 1, n, f) == n; }
+    bool WriteAt(uint64_t, const void *, size_t) override { return false; }
+};
+#define CHECK(c) do { if (!(c)) { std::printf("NG: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
+
+static bool ReadPath(Arc0 &a, const char *p, Bytes &out) { int i = a.Find(p); return i >= 0 && a.ReadFile(i, out); }
+
+int main(int, char **argv) {
+    std::string err;
+    FileSource bs(argv[1]), us(argv[2]);
+    Arc0 base, update;
+    CHECK(base.Open(bs, err) && update.Open(us, err));
+    Options o;
+    o.seed = 12345;
+    o.tribe = o.rank = o.rarity = o.attribute = Mode::Random;
+    o.attack = o.technique = o.inspirit = o.soultimate = Mode::Follow;
+    o.baseStat = StatMode::Random;
+    o.drop = o.expCurve = o.skill = o.evolution = o.newEvolution = o.fusion = o.soul = o.scaleMoney = o.scaleExp = true;
+    o.bossStatPct = 50; o.staticYokai = true; o.staticLevelPct = 50; o.wild = true; o.wildLevelPct = 100;
+    o.legendary = o.lockLegendary = o.legendRequirement = o.crank = o.treasure = o.shop = o.avoidBlocked = o.unlockUnscoutable = true;
+
+    FileStore store(base, &update);
+    Yw2Randomizer r(store, o);
+    if (!r.Run([](const char *s) { std::printf("  - %s\n", s); }, err)) { std::printf("NG run: %s\n", err.c_str()); return 1; }
+    {
+        FileSink out(argv[3]);
+        CHECK(base.Write(out, [&](int i) { return store.ContentForBase(i); }, nullptr, err));
+        FileSink out2(argv[4]);
+        CHECK(update.Write(out2, [&](int i) { return store.ContentForUpdate(i); }, nullptr, err));
+    }
+    FileSource os(argv[3]), ous(argv[4]);
+    Arc0 ob, ou;
+    CHECK(ob.Open(os, err) && ou.Open(ous, err));
+    CHECK(ob.FileCount() == base.FileCount() && ou.FileCount() == update.FileCount());
+
+    Bytes a, b;
+    // 変えていない大きなファイルはそのまま
+    CHECK(ReadPath(base, "data/big.bin", a) && ReadPath(ob, "data/big.bin", b) && a == b);
+    // 本体側の pck は更新データの中身（+ 書き換え）になる。更新データ側と同じ中身
+    CHECK(ReadPath(ob, "data/res/map/t101d01/t101d01.pck", a) && ReadPath(ou, "data/res/map/t101d01/t101d01.pck", b) && a == b);
+    Bytes orig;
+    CHECK(ReadPath(update, "data/res/map/t101d01/t101d01.pck", orig) && orig.size() == a.size() && orig != a);
+    // 野生のレベルは 100% 増し（10 → 20）
+    long enc = FindU32(a, 1559804644u, 0);
+    CHECK(enc > 0);
+    // pck の中の表: magic の 12 バイト先から 36 バイトずつ。Level は +12
+    CHECK(RdI32(a.data() + enc + 12 + 12) == 20);
+    // 更新データにしか無いファイルはそのまま
+    CHECK(ReadPath(ou, "data/res/update_only.bin", a) && a.size() == 3);
+    // 詰み防止: クエストの要求がジバニャンに
+    CHECK(ReadPath(ob, "data/res/quest/quest_config_0.06b.cfg.bin", a) && RdU32(a.data() + 28) == 3316480669u);
+    // t131g00.pck のパッチ
+    CHECK(ReadPath(ob, "data/res/map/t131g00/t131g00.pck", a) && RdU32(a.data() + 8052) == 3245191076u && a.size() == 10200);
+    // chara_param: 新しい進化で大きさが変わることがある。文字列は最後に残る
+    CHECK(ReadPath(ob, "data/res/character/chara_param_0.03a.cfg.bin", a));
+    uint32_t soff = RdU32(a.data() + 4);
+    CHECK(soff < a.size() && std::memcmp(a.data() + soff, "PARAM-STRINGS", 13) == 0);
+    // 固定妖怪のレベル（20 → 30）は本体側・更新データ側の両方
+    CHECK(ReadPath(ob, "data/res/battle/common_enc_0.03a.cfg.bin", a) && ReadPath(ou, "data/res/battle/common_enc_0.03a.cfg.bin", b) && a == b);
+    CHECK(RdI32(a.data() + 16 + 12 + 12) == 30);
+
+    std::printf("%s\n", r.Log().c_str());
+    std::printf("OK yw2\n");
+    return 0;
+}

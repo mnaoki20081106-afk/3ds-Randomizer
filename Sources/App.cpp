@@ -1,0 +1,576 @@
+// ランダマイザーの設定と fa の生成
+// 生成の流れ: ゲーム自身の RomFS から元の yw2_a.fa（あれば更新データの yw2_a.fa も）を読み、ランダム化して
+// Luma の LayeredFS の場所（/luma/titles/<タイトルID>/romfs/yw2_a.fa）へ書き出す。最後に再起動を聞く。
+#include "App.hpp"
+#include <3ds.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "Arc0.hpp"
+#include "Reboot.hpp"
+#include "Ui.hpp"
+
+namespace SW {
+namespace App {
+using namespace CTRPluginFramework;
+using rnd::Mode;
+using rnd::Options;
+using rnd::StatMode;
+
+namespace {
+constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォルダ
+constexpr const char *kLogFile = "random_log.txt";
+constexpr u64 kBaseTitle = 0x0004000000155100ULL;
+constexpr u64 kUpdateTitle = 0x0004000E00155100ULL;
+constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
+constexpr const char *kUpdateDir = "/luma/titles/0004000E00155100/romfs";
+constexpr const char *kFaName = "yw2_a.fa";
+
+Options g_opt;
+bool g_loaded = false;
+
+// ---------------------------------------------------------------------------
+// 設定の項目
+// ---------------------------------------------------------------------------
+#define M3(field) [](const Options &o) { return int(o.field); }, [](Options &o, int v) { o.field = Mode(v); }
+#define S3(field) [](const Options &o) { return int(o.field); }, [](Options &o, int v) { o.field = StatMode(v); }
+#define B2(field) [](const Options &o) { return int(o.field); }, [](Options &o, int v) { o.field = v != 0; }
+#define PC(field) [](const Options &o) { return o.field; }, [](Options &o, int v) { o.field = v < 0 ? 0 : v > 100 ? 100 : v; }
+
+const Item kItems[] = {
+    // 特性 (1)
+    {"tribe", "種族", Kind::Mode3, 0, -1, "妖怪の種族（イサマシ・ゴーケツなど）を変える。\nランダム(進化連動): 進化した後も進化前と同じ種族", M3(tribe)},
+    {"rank", "ランク", Kind::Mode3, 0, -1, "ランク（E〜S）を変える。\nランダム(進化連動): 進化した後は進化前と同じかそれより上", M3(rank)},
+    {"rarity", "レア度", Kind::Mode3, 0, -1, "レア妖怪かどうかを変える（2 割ほどがレアになる）。\nランダム(進化連動): 進化した後も進化前と同じ", M3(rarity)},
+    {"attribute", "属性ダメージ", Kind::Mode3, 0, -1, "得意な属性と苦手な属性を決め直す。\nランダム(進化連動): 進化した後も進化前と同じ", M3(attribute)},
+    {"baseStat", "基本ステータス", Kind::Stat3, 0, -1, "入れ替え: HP・ちから・ようりょく・まもり・すばやさの\n　並びを入れ替える\nランダム: ランクに合わせて作り直す（進化後は進化前より強い）", S3(baseStat)},
+    {"drop", "ドロップアイテム", Kind::Rand2, 0, -1, "戦闘で落とすアイテム 2 つをランダムにする", B2(drop)},
+    {"expCurve", "経験値曲線", Kind::Rand2, 0, -1, "レベルアップに必要な経験値の伸び方を変える", B2(expCurve)},
+    // 特性 (2)
+    {"attack", "こうげき", Kind::Mode3, 1, -1, "こうげきの技を変える。\nランダム(進化連動): 進化した後も進化前と同じ技", M3(attack)},
+    {"technique", "妖術", Kind::Mode3, 1, -1, "妖術を変える。\nランダム(進化連動): 進化した後も進化前と同じ妖術", M3(technique)},
+    {"inspirit", "とりつき", Kind::Mode3, 1, -1, "とりつきを変える。\nランダム(進化連動): 進化した後も進化前と同じ", M3(inspirit)},
+    {"soultimate", "ひっさつわざ", Kind::Mode3, 1, -1, "ひっさつわざを変える。\nランダム(進化連動): 進化した後も進化前と同じ", M3(soultimate)},
+    {"skill", "スキル", Kind::Rand2, 1, -1, "スキルをランダムにする", B2(skill)},
+    {"evolution", "進化", Kind::Rand2, 1, -1, "進化先をランダムにする（進化するレベルはそのまま）", B2(evolution)},
+    {"newEvolution", "進化を追加", Kind::Check, 1, 12, "進化しない妖怪の一部（最大 1 割）に、新しく進化を付ける", B2(newEvolution)},
+    {"fusion", "合体", Kind::Rand2, 1, -1, "合体で生まれる妖怪をランダムにする（アイテムの合体は変えない）", B2(fusion)},
+    {"soul", "魂", Kind::Rand2, 1, -1, "妖怪の魂（ソウル）に対応する妖怪を入れ替える", B2(soul)},
+    {"scaleMoney", "お金を調整", Kind::Check, 1, -1, "戦闘でもらえるお金を、ランクに合わせてそろえる\n（多すぎる妖怪だけ下げる）", B2(scaleMoney)},
+    {"scaleExp", "経験値を調整", Kind::Check, 1, -1, "戦闘でもらえる経験値を、ランクに合わせてそろえる\n（多すぎる妖怪だけ下げる）", B2(scaleExp)},
+    // 野生エリア
+    {"bossStatPct", "ボスの基本ステータス(%)", Kind::Percent, 2, -1, "ボスなど仲間にできない妖怪のステータスを、この % だけ上げる。\n0 なら変えない", PC(bossStatPct)},
+    {"staticYokai", "固定妖怪", Kind::Rand2, 2, -1, "決まった場所で戦う妖怪を入れ替える", B2(staticYokai)},
+    {"staticLevelPct", "レベル補正(%)", Kind::Percent, 2, 19, "固定妖怪のレベルを、この % だけ上げる。0 なら変えない", PC(staticLevelPct)},
+    {"wild", "野生妖怪", Kind::Rand2, 2, -1, "草むらなどで出る妖怪を、マップごとに入れ替える。\n各マップの最初の 6 枠はランク E の妖怪から選ぶ", B2(wild)},
+    {"wildLevelPct", "レベル補正(%)", Kind::Percent, 2, 21, "野生妖怪のレベルを、この % だけ上げる。0 なら変えない", PC(wildLevelPct)},
+    // その他
+    {"legendary", "レジェンド妖怪", Kind::Rand2, 3, -1, "封印を解いて仲間にするレジェンド妖怪を選び直す", B2(legendary)},
+    {"lockLegendary", "レジェンドを通常入手不可に", Kind::Check, 3, 23, "選ばれたレジェンド妖怪は、封印を解く以外では仲間にならない", B2(lockLegendary)},
+    {"legendRequirement", "封印条件もランダム化", Kind::Check, 3, 23, "封印を解くのに必要な 8 体もランダムにする", B2(legendRequirement)},
+    {"crank", "ガシャ", Kind::Rand2, 3, -1, "ガシャから出る妖怪・アイテムをランダムにする", B2(crank)},
+    {"treasure", "宝箱", Kind::Rand2, 3, -1, "宝箱の中身をランダムにする", B2(treasure)},
+    {"shop", "ショップ", Kind::Rand2, 3, -1, "お店の品物をランダムにする（クエストで要る物は変えない）", B2(shop)},
+    {"avoidBlocked", "ストーリーで詰まらない様に修正", Kind::Check, 3, -1, "ストーリーで特定の妖怪・アイテムが要る所を、\n手に入る物に変える（ランダム化するならおすすめ）", B2(avoidBlocked)},
+    {"unlockUnscoutable", "仲間にできない妖怪を解禁", Kind::Check, 3, -1, "本来は仲間にできない一部の妖怪を、仲間にできるようにする", B2(unlockUnscoutable)},
+};
+constexpr int kItemCount = int(sizeof kItems / sizeof kItems[0]);
+
+// ---------------------------------------------------------------------------
+// 設定ファイル（key=value の行）
+// ---------------------------------------------------------------------------
+void Load() {
+    g_loaded = true;
+    File f;
+    if (File::Open(f, kSettingsFile, File::READ) != File::OPResult::SUCCESS) {
+        NewSeed();
+        return;
+    }
+    const u64 size = f.GetSize();
+    std::string text(size_t(size > 8192 ? 8192 : size), '\0');
+    if (!text.empty()) f.Read(&text[0], text.size());
+    f.Close();
+    bool seedFound = false;
+    for (size_t p = 0; p < text.size();) {
+        size_t e = text.find('\n', p);
+        if (e == std::string::npos) e = text.size();
+        const std::string line = text.substr(p, e - p);
+        p = e + 1;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = line.substr(0, eq);
+        const unsigned long value = std::strtoul(line.c_str() + eq + 1, nullptr, 10);
+        if (key == "seed") { g_opt.seed = u32(value); seedFound = true; continue; }
+        for (const Item &it : kItems)
+            if (key == it.key) { int v = int(value); if (v >= 0 && v < ValueCount(it)) it.set(g_opt, v); }
+    }
+    if (!seedFound) NewSeed();
+}
+
+// ---------------------------------------------------------------------------
+// 読み込み元（RomFS）と書き込み先（SD）
+// ---------------------------------------------------------------------------
+class RomfsSource : public rnd::Source {
+public:
+    RomfsSource(Handle h, u64 offset, u64 size) : _h(h), _offset(offset), _size(size) {}
+    bool Read(uint64_t off, void *buf, size_t n) override {
+        if (off + n > _size) return false;
+        u8 *p = static_cast<u8 *>(buf);
+        while (n > 0) {
+            u32 got = 0;
+            if (R_FAILED(FSFILE_Read(_h, &got, _offset + off, p, u32(n))) || got == 0) return false;
+            off += got;
+            p += got;
+            n -= got;
+        }
+        return true;
+    }
+    uint64_t Size() override { return _size; }
+
+private:
+    Handle _h;
+    u64 _offset, _size;
+};
+
+// まとめて書く（細かい書き込みは SD で遅いので 256KB ずつ）
+class SdSink : public rnd::Sink {
+public:
+    SdSink(Handle h, u8 *buf, size_t cap) : _h(h), _buf(buf), _cap(cap) {}
+    bool Write(const void *data, size_t n) override {
+        const u8 *p = static_cast<const u8 *>(data);
+        while (n > 0) {
+            size_t step = _cap - _used < n ? _cap - _used : n;
+            std::memcpy(_buf + _used, p, step);
+            _used += step;
+            p += step;
+            n -= step;
+            if (_used == _cap && !Flush()) return false;
+        }
+        return true;
+    }
+    bool WriteAt(uint64_t, const void *, size_t) override { return false; }
+    bool Flush() {
+        if (_used == 0) return true;
+        u32 written = 0;
+        if (R_FAILED(FSFILE_Write(_h, &written, _pos, _buf, u32(_used), 0)) || written != _used) return false;
+        _pos += _used;
+        _used = 0;
+        return true;
+    }
+    u64 Written() const { return _pos + _used; }
+
+private:
+    Handle _h;
+    u8 *_buf;
+    size_t _cap, _used = 0;
+    u64 _pos = 0;
+};
+
+FS_Archive g_sdmc = 0;
+
+bool OpenSd() {
+    if (g_sdmc) return true;
+    return R_SUCCEEDED(FSUSER_OpenArchive(&g_sdmc, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")));
+}
+void CloseSd() {
+    if (g_sdmc) FSUSER_CloseArchive(g_sdmc);
+    g_sdmc = 0;
+}
+// SD のファイルの大きさ。無ければ -1
+s64 SdFileSize(const std::string &path) {
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ, 0))) return -1;
+    u64 size = 0;
+    FSFILE_GetSize(h, &size);
+    FSFILE_Close(h);
+    return s64(size);
+}
+void SdDelete(const std::string &path) { FSUSER_DeleteFile(g_sdmc, fsMakePath(PATH_ASCII, path.c_str())); }
+void SdMakeDirs(const std::string &dir) {
+    for (size_t p = 1; p <= dir.size(); p++) {
+        if (p == dir.size() || dir[p] == '/')
+            FSUSER_CreateDirectory(g_sdmc, fsMakePath(PATH_ASCII, dir.substr(0, p).c_str()), 0);   // あればエラーになるだけ
+    }
+}
+u64 SdFreeBytes() {
+    FS_ArchiveResource res{};
+    if (R_FAILED(FSUSER_GetArchiveResource(&res, SYSTEM_MEDIATYPE_SD))) return 0;
+    return u64(res.freeClusters) * res.clusterSize;
+}
+
+// RomFS（レベル3）のルートから yw2_a.fa を探す（RomFS 読み込みテストと同じ）
+bool FindFa(Handle fh, u64 &faOff, u64 &faSize) {
+    struct Lv3Header {
+        u32 headerSize, dirHashOff, dirHashSize, dirMetaOff, dirMetaSize, fileHashOff, fileHashSize, fileMetaOff, fileMetaSize, fileDataOff;
+    } h{};
+    auto rd = [&](u64 off, void *buf, u32 n) {
+        u32 got = 0;
+        return R_SUCCEEDED(FSFILE_Read(fh, &got, off, buf, n)) && got == n;
+    };
+    u8 head[4] = {};
+    if (!rd(0, head, 4)) return false;
+    const u64 lv3 = std::memcmp(head, "IVFC", 4) == 0 ? 0x1000 : 0;
+    if (!rd(lv3, &h, sizeof h) || h.headerSize != sizeof h) return false;
+    u32 off = 0xFFFFFFFF;
+    rd(lv3 + h.dirMetaOff + 0xC, &off, 4);
+    u8 entry[0x20 + 0x200];
+    for (int n = 0; off != 0xFFFFFFFF && n < 256; n++) {
+        if (!rd(lv3 + h.fileMetaOff + off, entry, 0x20)) return false;
+        u32 sibling, nameLen;
+        u64 dataOff, dataSize;
+        std::memcpy(&sibling, entry + 0x04, 4);
+        std::memcpy(&dataOff, entry + 0x08, 8);
+        std::memcpy(&dataSize, entry + 0x10, 8);
+        std::memcpy(&nameLen, entry + 0x1C, 4);
+        if (nameLen > 0x200) nameLen = 0x200;
+        rd(lv3 + h.fileMetaOff + off + 0x20, entry + 0x20, nameLen);
+        std::string name;
+        for (u32 i = 0; i + 1 < nameLen; i += 2) {
+            u16 c = u16(entry[0x20 + i] | (entry[0x21 + i] << 8));
+            name += c < 0x80 ? char(c) : '?';
+        }
+        if (name == kFaName) {
+            faOff = lv3 + h.fileDataOff + dataOff;
+            faSize = dataSize;
+            return true;
+        }
+        off = sibling;
+    }
+    return false;
+}
+
+Result OpenOwnRomfs(Handle &fh) {
+    u8 zeros[0xC] = {};
+    FS_Path archPath = {PATH_EMPTY, 1, ""};
+    FS_Path filePath = {PATH_BINARY, sizeof(zeros), zeros};
+    return FSUSER_OpenFileDirectly(&fh, ARCHIVE_ROMFS, archPath, filePath, FS_OPEN_READ, 0);
+}
+
+Result OpenTitleRomfs(Handle &fh, u64 titleId, FS_MediaType media) {
+    u32 archPath[4] = {u32(titleId), u32(titleId >> 32), u32(media), 0};
+    static const u32 filePath[5] = {0, 0, 2, 0, 0};
+    FS_Path archArg = {PATH_BINARY, sizeof(archPath), archPath};
+    FS_Path fileArg = {PATH_BINARY, sizeof(filePath), filePath};
+    return FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archArg, fileArg, FS_OPEN_READ, 0);
+}
+
+// ---------------------------------------------------------------------------
+// 進み具合の画面（上: 文字 / 下: 棒）
+// ---------------------------------------------------------------------------
+class Progress {
+public:
+    Progress() : _start(svcGetSystemTick()) {}
+    void Step(const std::string &s) { _step = s; _done = _total = 0; Draw(true); }
+    void Bytes(u64 done, u64 total) { _done = done; _total = total; Draw(false); }
+    void SetPhase(const std::string &p) { _phase = p; }
+
+private:
+    void Draw(bool force) {
+        const u64 now = svcGetSystemTick();
+        if (!force && now - _last < SYSCLOCK_ARM11 / 2) return;   // 0.5 秒に 1 回
+        _last = now;
+        const u32 sec = u32((now - _start) / SYSCLOCK_ARM11);
+        for (int pass = 0; pass < 2; pass++) {   // 2 枚の画面の両方に描く
+            ui::Canvas top(400, 240);
+            top.Clear(ui::pal::Bg);
+            top.Text(16, 14, "3ds-Randomizer  fa を作っています", ui::pal::Title);
+            top.Text(16, 50, _phase, ui::pal::HeadOrange);
+            top.Text(16, 74, _step, ui::pal::Text);
+            if (_total) {
+                top.Text(16, 106, Utils::Format("%llu / %llu MB  (%u%%)", _done >> 20, _total >> 20, unsigned(_done * 100 / _total)), ui::pal::Text);
+                if (_done > (1 << 20)) {
+                    const u32 left = u32(double(sec) * double(_total - _done) / double(_done));
+                    top.Text(16, 128, Utils::Format("のこり 約 %u 分 %02u 秒", left / 60, left % 60), ui::pal::TextDim);
+                }
+            }
+            top.Text(16, 196, Utils::Format("経過 %u 分 %02u 秒", sec / 60, sec % 60), ui::pal::TextDim);
+            top.Text(16, 216, "終わるまで電源を切ったり SD を抜いたりしないでください", ui::pal::TextDim);
+            top.Present(OSD::GetTopScreen());
+
+            ui::Canvas bot(320, 240);
+            ui::DrawWindow(bot);
+            ui::DrawTitle(bot, "生成中", 310);
+            const ui::Rect bar{20, 110, 280, 20};
+            bot.Box(bar, ui::pal::FrameWhite);
+            const int w = _total ? int(u64(bar.w - 4) * _done / _total) : 0;
+            bot.Fill({bar.x + 2, bar.y + 2, w, bar.h - 4}, ui::pal::Green);
+            bot.TextC({20, 140, 280, 20}, _total ? Utils::Format("%u%%", unsigned(_done * 100 / _total)) : std::string("準備中"), ui::pal::Text);
+            bot.Present(OSD::GetBottomScreen());
+            ui::EndFrame();
+        }
+    }
+    u64 _start, _last = 0;
+    std::string _phase, _step;
+    u64 _done = 0, _total = 0;
+};
+
+std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
+
+// 1 つの fa を書き出す（.tmp に書いてから名前を変える。途中で失敗したら .tmp を消す）
+bool WriteFa(const rnd::Arc0 &arc, const std::function<rnd::Arc0Content(int)> &content, const char *dir, u8 *buf, size_t cap,
+             Progress &prog, std::string &error) {
+    SdMakeDirs(dir);
+    const std::string path = Join(dir, kFaName), tmp = path + ".tmp";
+    SdDelete(tmp);
+    SdDelete(path);
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+        error = "SD にファイルを作れません: " + tmp;
+        return false;
+    }
+    SdSink sink(h, buf, cap);
+    bool ok = arc.Write(sink, content, [&](uint64_t d, uint64_t t) { prog.Bytes(d, t); }, error) && sink.Flush();
+    if (!ok && error.empty()) error = "SD への書き込みに失敗しました（空き容量を確認してください）";
+    FSFILE_Close(h);
+    if (ok && R_FAILED(FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), g_sdmc, fsMakePath(PATH_ASCII, path.c_str())))) {
+        error = "名前を変えられません: " + tmp;
+        ok = false;
+    }
+    if (!ok) SdDelete(tmp);
+    return ok;
+}
+
+std::string SettingsSummary() {
+    std::string s = Utils::Format("シード: %lu\n", (unsigned long)g_opt.seed);
+    for (const Item &it : kItems) s += std::string(it.label) + ": " + ValueText(it, it.get(g_opt)) + (Enabled(it) ? "" : "（無効）") + "\n";
+    return s;
+}
+
+void SaveText(const char *path, const std::string &text) {
+    File f;
+    if (File::Open(f, path, File::RWC | File::TRUNCATE) == File::OPResult::SUCCESS) {
+        f.Write(text.data(), text.size());
+        f.Close();
+    }
+}
+
+// 生成の本体。fsInit 済み・SD を開いた状態で呼ぶ
+bool DoGenerate(std::string &error, std::string &report) {
+    Progress prog;
+    prog.SetPhase("1/3 元の fa を開いています");
+    prog.Step("ゲームの RomFS");
+
+    Handle baseH = 0, updH = 0;
+    u64 baseOff = 0, baseSize = 0, updOff = 0, updSize = 0;
+    if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, baseOff, baseSize)) {
+        if (baseH) FSFILE_Close(baseH);
+        error = "ゲームの RomFS から yw2_a.fa を読めません";
+        return false;
+    }
+    bool hasUpdate = R_SUCCEEDED(OpenTitleRomfs(updH, kUpdateTitle, MEDIATYPE_SD)) && FindFa(updH, updOff, updSize);
+    if (!hasUpdate && updH) { FSFILE_Close(updH); updH = 0; }
+
+    struct Closer {
+        Handle &a, &b;
+        ~Closer() { if (a) FSFILE_Close(a); if (b) FSFILE_Close(b); }
+    } closer{baseH, updH};
+
+    RomfsSource baseSrc(baseH, baseOff, baseSize), updSrc(updH, updOff, updSize);
+
+    // 読んでいるのが SD の生成済み fa ではないことを確かめる（LayeredFS の影響を受けていたら、ランダム化を重ねてしまう）
+    const std::string basePath = Join(kBaseDir, kFaName), updPath = Join(kUpdateDir, kFaName);
+    const s64 oldBase = SdFileSize(basePath), oldUpd = SdFileSize(updPath);
+    if (oldBase >= 0 && u64(oldBase) == baseSize) {
+        u8 a[0x48], b[0x48];
+        Handle h;
+        bool same = false;
+        if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, basePath.c_str()), FS_OPEN_READ, 0))) {
+            u32 got = 0;
+            same = baseSrc.Read(0, a, sizeof a) && R_SUCCEEDED(FSFILE_Read(h, &got, 0, b, sizeof b)) && got == sizeof b && std::memcmp(a, b, sizeof a) == 0;
+            FSFILE_Close(h);
+        }
+        if (same) {
+            error = "元の fa の代わりに、SD の生成済み fa が読まれているようです。\n"
+                    "「生成した fa を消す」で消してから、ゲームを起動し直してください";
+            return false;
+        }
+    }
+
+    // 空き容量（古い出力は消してから書くので、その分は空くものとして数える）
+    const u64 need = baseSize + (hasUpdate ? updSize : 0) + (16u << 20);
+    const u64 freeB = SdFreeBytes() + u64(oldBase > 0 ? oldBase : 0) + u64(oldUpd > 0 ? oldUpd : 0);
+    if (freeB < need) {
+        error = Utils::Format("SD の空きが足りません\n必要: 約 %llu MB / 空き: 約 %llu MB", need >> 20, freeB >> 20);
+        return false;
+    }
+
+    prog.Step("fa の表を読み込み中");
+    rnd::Arc0 base, update;
+    if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
+    if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
+
+    prog.SetPhase("2/3 ランダム化");
+    rnd::FileStore store(base, hasUpdate ? &update : nullptr);
+    rnd::Yw2Randomizer r(store, g_opt);
+    if (!r.Run([&](const char *s) { prog.Step(s); }, error)) return false;
+
+    const size_t cap = 256 * 1024;
+    if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
+    std::vector<u8> buf(cap);
+
+    prog.SetPhase(hasUpdate ? "3/3 書き出し (1/2 本体)" : "3/3 書き出し");
+    prog.Step(basePath);
+    if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, kBaseDir, buf.data(), cap, prog, error)) return false;
+    if (hasUpdate) {
+        prog.SetPhase("3/3 書き出し (2/2 更新データ)");
+        prog.Step(updPath);
+        if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) return false;
+    } else {
+        SdDelete(updPath);   // 前に作った更新データ用が残っていると混ざるので消す
+    }
+
+    SaveText(kLogFile, std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n" + r.Log());
+    report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
+             (hasUpdate ? updPath + "\n" : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
+             "ランダム化の内容: " + kLogFile;
+    return true;
+}
+} // namespace
+
+// ---------------------------------------------------------------------------
+// 公開する関数
+// ---------------------------------------------------------------------------
+Options &Opt() {
+    if (!g_loaded) Load();
+    return g_opt;
+}
+
+void Save() {
+    std::string s = Utils::Format("seed=%lu\n", (unsigned long)Opt().seed);
+    for (const Item &it : kItems) s += Utils::Format("%s=%d\n", it.key, it.get(g_opt));
+    SaveText(kSettingsFile, s);
+}
+
+const Item *Items() { return kItems; }
+int ItemCount() { return kItemCount; }
+const char *const kTabNames[4] = {"特性 (1)", "特性 (2)", "野生エリア", "その他"};
+
+int ValueCount(const Item &it) {
+    switch (it.kind) {
+    case Kind::Mode3:
+    case Kind::Stat3: return 3;
+    case Kind::Rand2:
+    case Kind::Check: return 2;
+    case Kind::Percent: return 101;
+    }
+    return 1;
+}
+
+std::string ValueText(const Item &it, int v) {
+    static const char *const mode3[] = {"変更しない", "ランダム(進化連動)", "完全ランダム"};
+    static const char *const stat3[] = {"変更しない", "入れ替え", "ランダム"};
+    switch (it.kind) {
+    case Kind::Mode3: return mode3[v % 3];
+    case Kind::Stat3: return stat3[v % 3];
+    case Kind::Rand2: return v ? "ランダム" : "変更しない";
+    case Kind::Check: return v ? "ON" : "OFF";
+    case Kind::Percent: return v ? Utils::Format("+%d%%", v) : std::string("変更しない");
+    }
+    return "";
+}
+
+bool Enabled(const Item &it) { return it.parent < 0 || kItems[it.parent].get(Opt()) != 0; }
+
+int ChangedCount() {
+    int n = 0;
+    for (const Item &it : kItems) if (it.get(Opt()) != 0 && Enabled(it)) n++;
+    return n;
+}
+
+void PresetAllRandom() {
+    Options &o = Opt();
+    const u32 seed = o.seed;
+    o = Options();
+    o.seed = seed;
+    o.tribe = o.rank = o.rarity = o.attribute = Mode::Follow;
+    o.attack = o.technique = o.inspirit = o.soultimate = Mode::Follow;
+    o.baseStat = StatMode::Random;
+    o.drop = o.expCurve = o.skill = o.evolution = o.fusion = o.soul = true;
+    o.scaleMoney = o.scaleExp = true;
+    o.staticYokai = o.wild = true;
+    o.legendary = o.legendRequirement = true;
+    o.crank = o.treasure = o.shop = true;
+    o.avoidBlocked = true;
+    Save();
+}
+
+void PresetClear() {
+    const u32 seed = Opt().seed;
+    g_opt = Options();
+    g_opt.seed = seed;
+    Save();
+}
+
+void NewSeed() {
+    u64 t = svcGetSystemTick();
+    t ^= t >> 29;
+    t *= 0xBF58476D1CE4E5B9ULL;
+    t ^= t >> 32;
+    g_opt.seed = u32(t) ? u32(t) : 1;
+    if (g_loaded) Save();
+}
+
+int GeneratedSizeMb() {
+    fsInit();
+    int mb = -1;
+    if (OpenSd()) {
+        const s64 s = SdFileSize(Join(kBaseDir, kFaName));
+        if (s >= 0) mb = int(s >> 20);
+        CloseSd();
+    }
+    fsExit();
+    return mb;
+}
+
+bool Generate() {
+    Opt();
+    if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個 / 数分かかります\n作った後は再起動で遊べます\nよろしいですか？",
+                                     (unsigned long)g_opt.seed, ChangedCount()), true)) {
+        ui::RestoreMenuScreens();
+        return false;
+    }
+    Save();
+    fsInit();   // 参照カウント付き
+    std::string error, report;
+    bool ok = OpenSd();
+    if (!ok) error = "SD を開けません";
+    else ok = DoGenerate(error, report);
+    CloseSd();
+    fsExit();
+    ui::ReleaseCanvasBuffers();
+    ui::RestoreMenuScreens();
+    if (!ok) {
+        MessageBox("fa を作れませんでした", error)();
+        return false;
+    }
+    MessageBox("fa を作りました", report)();
+    Reboot::AskAndReboot("ランダム化した fa を使うには、ゲームを起動し直します。\n（Luma の「ゲームのパッチ」が有効になっている必要があります）");
+    return true;
+}
+
+bool RemoveGenerated() {
+    if (!(MessageBox("生成した fa を消す", "SD の yw2_a.fa（本体・更新データ用）を消して、元のゲームに戻します。\nよろしいですか？",
+                     DialogType::DialogYesNo))()) return false;
+    fsInit();
+    int removed = 0;
+    if (OpenSd()) {
+        for (const char *dir : {kBaseDir, kUpdateDir}) {
+            const std::string p = Join(dir, kFaName);
+            if (SdFileSize(p) >= 0) { SdDelete(p); removed++; }
+            SdDelete(p + ".tmp");
+        }
+        CloseSd();
+    }
+    fsExit();
+    if (removed == 0) {
+        MessageBox("生成した fa はありませんでした")();
+        return false;
+    }
+    Reboot::AskAndReboot("消しました。元のゲームに戻すには起動し直します。");
+    return true;
+}
+
+void GenerateEntry(MenuEntry *) { Generate(); }
+void RemoveEntry(MenuEntry *) { RemoveGenerated(); }
+} // namespace App
+} // namespace SW
