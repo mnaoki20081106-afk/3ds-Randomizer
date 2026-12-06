@@ -927,13 +927,13 @@ bool Yw2Randomizer::RunInPlace(FileStore &files, bool restore, const std::functi
     return true;
 }
 
-std::string Yw2Randomizer::Log() const {
-    std::string s;
+// 1 行ずつ out に渡す（全部を 1 つの文字列にすると、生成直後のメモリが足りない時に CTRPF ごと落ちる）
+void Yw2Randomizer::WriteLog(const std::function<void(const char *)> &out) const {
     char buf[512];
     std::snprintf(buf, sizeof buf, "Random seed: %u\n\n", unsigned(_rng.Seed()));
-    s += buf;
-    for (const std::string &n : _notes) s += n + "\n";
-    s += "\nYo-kai Information:\n";
+    out(buf);
+    for (const std::string &n : _notes) { out(n.c_str()); out("\n"); }
+    out("\nYo-kai Information:\n");
     for (const Yokai &y : _yokais) {
         if (!y.isScoutable && !y.isStatic) continue;
         std::snprintf(buf, sizeof buf,
@@ -948,22 +948,27 @@ std::string Yw2Randomizer::Log() const {
                       IdName(yw2::kSoultimates, yw2::kSoultimatesCount, y.soultimate).c_str(),
                       IdName(yw2::kSkills, yw2::kSkillsCount, y.skill).c_str(), IdName(yw2::kItems, yw2::kItemsCount, y.drop[0]).c_str(),
                       IdName(yw2::kItems, yw2::kItemsCount, y.drop[1]).c_str());
-        s += buf;
+        out(buf);
     }
-    s += "\nEvolution Information:\n";
+    out("\nEvolution Information:\n");
     for (const Evolution &e : _evolutions) {
         if (!e.base) continue;
         std::snprintf(buf, sizeof buf, "- %s -> %s (Lv %d)\n", YokaiName(e.base).c_str(), YokaiName(e.evolveTo).c_str(), e.level);
-        s += buf;
+        out(buf);
     }
-    s += "\nFusion Information:\n";
+    out("\nFusion Information:\n");
     for (const Fusion &f : _fusions) {
         if (f.baseIsItem || f.evolveToIsItem) continue;
         std::snprintf(buf, sizeof buf, "- %s + %s -> %s\n", YokaiName(f.base).c_str(),
                       f.materialIsItem ? IdName(yw2::kItems, yw2::kItemsCount, f.material).c_str() : YokaiName(f.material).c_str(),
                       YokaiName(f.evolveTo).c_str());
-        s += buf;
+        out(buf);
     }
+}
+
+std::string Yw2Randomizer::Log() const {
+    std::string s;
+    WriteLog([&](const char *t) { s += t; });
     return s;
 }
 } // namespace rnd

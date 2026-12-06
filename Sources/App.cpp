@@ -591,7 +591,27 @@ bool DoGenerate(std::string &error, std::string &report) {
     Trace(diff ? "  前回の fa に差分を書きました" : "  fa を丸ごと書き出しました");
 
     prog.Finish();
-    SaveText(kLogFile, std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n" + r.Log());
+    // ランダム化の内容: 1 行ずつ書く（まとめた文字列を作らない）。表などはここで先に捨てる
+    store.DropCache();
+    {
+        File f;
+        if (File::Open(f, kLogFile, File::RWC | File::TRUNCATE) == File::OPResult::SUCCESS) {
+            const std::string head = std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n";
+            f.Write(head.data(), head.size());
+            char chunk[4096];   // 小さく分けて書くと遅いので、4KB ずつまとめる
+            size_t used = 0;
+            r.WriteLog([&](const char *t) {
+                for (size_t n = std::strlen(t); n > 0;) {
+                    const size_t k = n < sizeof chunk - used ? n : sizeof chunk - used;
+                    std::memcpy(chunk + used, t, k);
+                    used += k; t += k; n -= k;
+                    if (used == sizeof chunk) { f.Write(chunk, used); used = 0; }
+                }
+            });
+            if (used) f.Write(chunk, used);
+            f.Close();
+        }
+    }
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
              (hasUpdate ? updPath + "\n" : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
              "ランダム化の内容: " + kLogFile;
@@ -730,7 +750,8 @@ bool Generate() {
         return false;
     }
     std::vector<std::string>().swap(g_trace);
-    MessageBox("fa を作りました", report + Utils::Format("\n生成中の最小空きメモリ: %u KB", unsigned(g_minFree >> 10)))();
+    MessageBox("fa を作りました", report + Utils::Format("\n空きメモリ: 今 %u KB / 生成中の最小 %u KB", unsigned(ui::FreeHeapBytes() >> 10),
+                                                    unsigned(g_minFree >> 10)))();
     Reboot::AskAndReboot("ランダム化した fa を使うには、ゲームを起動し直します。\n（Luma の「ゲームのパッチ」が有効になっている必要があります）");
     return true;
 }

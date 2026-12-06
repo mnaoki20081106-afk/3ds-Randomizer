@@ -143,6 +143,7 @@ public:
     bool RunInPlace(FileStore &files, bool restore, const std::function<void(const char *)> &step, std::string &error);
     // ランダム化のログ（random_log.txt）
     std::string Log() const;
+    void WriteLog(const std::function<void(const char *)> &out) const;
 
 private:
     bool LoadYokais(std::string &error);
