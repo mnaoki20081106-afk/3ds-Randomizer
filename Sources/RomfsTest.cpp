@@ -166,10 +166,45 @@ void Test(std::string &log) {
         FSFILE_Close(fh);
     }
 
-    // 2〜4. 本体・更新データの RomFS をタイトル ID で開く
-    TryTitle(log, "2. 本体 (SD)", 0x0004000000155100ULL, MEDIATYPE_SD);
-    TryTitle(log, "3. 本体 (カード)", 0x0004000000155100ULL, MEDIATYPE_GAME_CARD);
-    TryTitle(log, "4. 更新データ (SD)", 0x0004000E00155100ULL, MEDIATYPE_SD);
+    // 2. 更新データの RomFS: 自分の RomFS の種類 5（3dbrew に「Update RomFS?」とある）
+    {
+        u32 upd[3] = {5, 0, 0};
+        FS_Path up = {PATH_BINARY, sizeof(upd), upd};
+        Handle uh = 0;
+        Result urc = FSUSER_OpenFileDirectly(&uh, ARCHIVE_ROMFS, archPath, up, FS_OPEN_READ, 0);
+        Log(log, Utils::Format("2. 更新データの RomFS (種類5): 0x%08lX %s", (unsigned long)urc, R_SUCCEEDED(urc) ? "OK" : "開けない"));
+        if (R_SUCCEEDED(urc)) {
+            u64 o, z;
+            FindFa(uh, log, o, z);
+            FSFILE_Close(uh);
+        }
+    }
+
+    // 3. ゲームが更新データをどの名前でマウントしているか（Luma の LayeredFS と同じ探し方）
+    //    Luma は rom: と、この名前の両方を /luma/titles/0004000000155100/romfs/ に向ける
+    {
+        MemInfo mi{};
+        PageInfo pi{};
+        const u32 text = 0x00100000;
+        if (R_SUCCEEDED(svcQueryMemory(&mi, &pi, text))) {
+            const u8 *code = reinterpret_cast<const u8 *>(mi.base_addr);
+            const u32 size = mi.size;
+            std::string found;
+            for (const char *m : {"ro2:", "rom2:", "rex:", "patch:", "ext:"}) {
+                const u32 n = std::strlen(m);
+                for (u32 i = 0; i + n + 1 <= size; i++)
+                    if (code[i] == 0 && std::memcmp(code + i + 1, m, n) == 0) { found = m; break; }
+                if (!found.empty()) break;
+            }
+            Log(log, Utils::Format("3. 更新データのマウント名: %s（コード %lu KB を検索）", found.empty() ? "見つからない" : found.c_str(),
+                                   (unsigned long)(size >> 10)));
+        } else {
+            Log(log, "3. ゲームのコードを読めない");
+        }
+    }
+
+    // 4. タイトル ID で開く（以前の方法。ゲームからは開けないことが多い）
+    TryTitle(log, "4. 更新データ (SD・タイトル ID)", 0x0004000E00155100ULL, MEDIATYPE_SD);
 
     // 5. SD の LayeredFS 用 fa（あれば）
     for (const char *path : {kLayeredFsPath, kLayeredFsUpdatePath}) {

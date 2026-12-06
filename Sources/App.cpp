@@ -23,7 +23,7 @@ constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォ
 constexpr const char *kLogFile = "random_log.txt";
 constexpr const char *kPluginDir = "/luma/plugins/0004000000155100";   // 3gx の置き場所
 constexpr u64 kBaseTitle = 0x0004000000155100ULL;
-constexpr u64 kUpdateTitle = 0x0004000E00155100ULL;
+// 更新データ: 0004000E00155100（RomFS は自分の RomFS の種類 5 で開く）
 constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
 constexpr const char *kUpdateDir = "/luma/titles/0004000E00155100/romfs";
 constexpr const char *kFaName = "yw2_a.fa";
@@ -291,13 +291,14 @@ Result OpenOwnRomfs(Handle &fh) {
     return FSUSER_OpenFileDirectly(&fh, ARCHIVE_ROMFS, archPath, filePath, FS_OPEN_READ, 0);
 }
 
-Result OpenTitleRomfs(Handle &fh, u64 titleId, FS_MediaType media) {
-    u32 archPath[4] = {u32(titleId), u32(titleId >> 32), u32(media), 0};
-    static const u32 filePath[5] = {0, 0, 0, 0, 0};   // RomFS（libctru の romfsMountFromTitle と同じ。2 にすると ExeFS になり開けない）
-    FS_Path archArg = {PATH_BINARY, sizeof(archPath), archPath};
-    FS_Path fileArg = {PATH_BINARY, sizeof(filePath), filePath};
-    return FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archArg, fileArg, FS_OPEN_READ, 0);
+// 更新データの RomFS: 自分の RomFS の種類 5（3dbrew「Update RomFS?」）。タイトル ID 指定ではゲームから開けなかった
+Result OpenUpdateRomfs(Handle &fh) {
+    static const u32 lowpath[3] = {5, 0, 0};
+    FS_Path archPath = {PATH_EMPTY, 1, ""};
+    FS_Path filePath = {PATH_BINARY, sizeof(lowpath), lowpath};
+    return FSUSER_OpenFileDirectly(&fh, ARCHIVE_ROMFS, archPath, filePath, FS_OPEN_READ, 0);
 }
+
 
 // ---------------------------------------------------------------------------
 // 進み具合の画面（上: 文字 / 下: 棒）
@@ -450,7 +451,7 @@ bool DoGenerate(std::string &error, std::string &report) {
         return false;
     }
     // 更新データ（Ver1.1 以降）の fa。ゲームは同じファイルなら更新データ側を読むので、これが読めないとランダム化が効かない
-    const Result updRc = OpenTitleRomfs(updH, kUpdateTitle, MEDIATYPE_SD);
+    const Result updRc = OpenUpdateRomfs(updH);
     bool hasUpdate = R_SUCCEEDED(updRc) && FindFa(updH, updOff, updSize);
     if (!hasUpdate && updH) { FSFILE_Close(updH); updH = 0; }
     Trace(hasUpdate ? Utils::Format("  更新データの fa: %llu MB", updSize >> 20)
