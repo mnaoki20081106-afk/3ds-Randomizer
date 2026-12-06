@@ -242,55 +242,89 @@ bool Arc0::ReadRange(int index, uint64_t offset, void *buf, size_t size) const {
     return _src->Read(_dataOffset + f.offset + offset, buf, size);
 }
 
+// 書き出し。全ファイル分の作業配列は作らない（数万ファイルあるので、1 件 10 数バイトでも数百 KB になる）。
+// 元のデータ領域をそのまま写し、変えたファイルだけ差し替える。差し替えで大きさが変わったら、後ろを 16 バイト単位でずらす
+// （並び・すき間・共有はそのまま）。ほかと中身を共有しているファイルを変える時は、共有を壊さないよう末尾に足す
 bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
                  const std::function<void(uint64_t, uint64_t)> &progress, std::string &error) const {
     const size_t n = FileCount();
-    // 作業用の配列（大きさ・並び順・新しい位置: 1 ファイル約 17 バイト）と読み書きのバッファ 256KB
-    if (!Room(n * 17 + 256 * 1024)) {
-        char b[96];
-        std::snprintf(b, sizeof b, "書き出し: メモリが足りません（約 %u KB 必要）", unsigned((n * 17 + 256 * 1024) / 1024));
-        error = b;
+    constexpr size_t kChunk = 128 * 1024;
+    if (!Room(kChunk + 64 * 1024)) {
+        error = "書き出し: メモリが足りません（約 192 KB 必要）";
         return false;
     }
-    // 中身の決め方は 2 回聞く（数万ファイル分を配列で持つとメモリが足りないため）。original は「元のまま」か
-    std::vector<uint32_t> sizes(n);
-    std::vector<bool> original(n);
-    uint64_t total = 0;
+    // 変えるファイル（Original 以外か、共有させないもの）だけを集める
+    struct Change {
+        int index;
+        uint32_t oldOff, oldSize, newSize;
+        bool append;          // 末尾に足す
+        uint64_t oldSlot = 0; // 元の場所の広さ（次のファイルまで）
+        uint64_t newSlot = 0; // 新しい場所の広さ
+        uint64_t newOff = 0;  // 新しい位置（データ領域の中）
+    };
+    std::vector<Change> changes;
     for (size_t i = 0; i < n; i++) {
         const Arc0Content c = content(int(i));
-        switch (c.kind) {
-        case Arc0Content::Original: sizes[i] = FileAt(int(i)).size; break;
-        case Arc0Content::Memory: sizes[i] = uint32_t(c.memory->size()); break;
-        case Arc0Content::External: sizes[i] = c.size; break;
-        }
-        original[i] = c.kind == Arc0Content::Original && !c.patches && !c.unique;
-        total += sizes[i];
+        if (c.kind == Arc0Content::Original && !c.unique) continue;
+        const Arc0File f = FileAt(int(i));
+        const uint32_t ns = c.kind == Arc0Content::Memory ? uint32_t(c.memory->size()) : c.kind == Arc0Content::External ? c.size : f.size;
+        changes.push_back({int(i), f.offset, f.size, ns, false});
     }
+    // ほかのファイルと同じ位置を使っているものは末尾に足す。そうでなければ、元の場所の広さ（次のファイルまで）を調べる
+    const uint64_t oldDataSize = _src->Size() - _dataOffset;
+    for (Change &ch : changes) {
+        uint64_t next = oldDataSize;
+        for (size_t j = 0; j < n; j++) {
+            const uint32_t off = RdU32(_fileTable.data() + j * 16 + 8);
+            if (off == ch.oldOff && int(j) != ch.index) ch.append = true;
+            if (off > ch.oldOff && off < next) next = off;
+        }
+        ch.oldSlot = next - ch.oldOff;
+        // 広がる時は 16 バイト単位で（後ろのファイルの境目の揃い方を変えない）
+        ch.newSlot = ch.newSize <= ch.oldSlot ? ch.oldSlot : ch.oldSlot + ((uint64_t(ch.newSize) - ch.oldSlot + 15) & ~uint64_t(15));
+    }
+    // Original で共有もしていないものは、そのままでよい
+    changes.erase(std::remove_if(changes.begin(), changes.end(), [&](const Change &ch) {
+                      return !ch.append && content(ch.index).kind == Arc0Content::Original;
+                  }), changes.end());
+    std::sort(changes.begin(), changes.end(), [](const Change &a, const Change &b) { return a.oldOff < b.oldOff; });
 
-    // 元のデータの並び（offset 順）に新しい位置を決める。元で同じ位置を共有していた未変更のファイルは共有したまま
-    std::vector<int> order(n);
-    for (size_t i = 0; i < n; i++) order[i] = int(i);
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return FileAt(a).offset < FileAt(b).offset; });
-    std::vector<uint32_t> newOffset(n);
-    uint64_t cursor = 0;
-    int prevOriginal = -1;
-    for (int i : order) {
-        if (original[i] && prevOriginal >= 0 && FileAt(prevOriginal).offset == FileAt(i).offset &&
-            FileAt(prevOriginal).size == FileAt(i).size) {
-            newOffset[i] = newOffset[prevOriginal];
-            continue;
+    // その場で差し替えるものの「ずれ」を決める
+    std::vector<int64_t> shiftAfter(changes.size());   // この変更より後ろのずれ（累計）
+    int64_t shift = 0;
+    for (size_t k = 0; k < changes.size(); k++) {
+        Change &ch = changes[k];
+        if (!ch.append) {
+            ch.newOff = uint64_t(int64_t(ch.oldOff) + shift);
+            shift += int64_t(ch.newSlot) - int64_t(ch.oldSlot);
         }
-        if (cursor > 0xFFFFFFFFull) { error = "fa が大きすぎます"; return false; }
-        newOffset[i] = uint32_t(cursor);
-        cursor = (cursor + sizes[i] + 3) & ~uint64_t(3);
-        if (original[i]) prevOriginal = i;
+        shiftAfter[k] = shift;
     }
+    uint64_t appendAt = (uint64_t(int64_t(oldDataSize) + shift) + 15) & ~uint64_t(15);
+    for (Change &ch : changes)
+        if (ch.append) {
+            ch.newOff = appendAt;
+            appendAt = (appendAt + ch.newSize + 15) & ~uint64_t(15);
+        }
+    if (appendAt > 0xFFFFFFFFull) { error = "fa が大きすぎます"; return false; }
+    const uint64_t newDataSize = appendAt;
+
+    // 元の位置 off にあったファイルの、新しい位置（その場で差し替えたものより後ろならずらす）
+    auto shiftAt = [&](uint32_t off) -> int64_t {
+        const auto it = std::lower_bound(changes.begin(), changes.end(), off, [](const Change &c, uint32_t o) { return c.oldOff < o; });
+        return it == changes.begin() ? 0 : shiftAfter[size_t(it - changes.begin()) - 1];
+    };
+    std::vector<std::pair<int, int>> byIndex;   // (ファイル番号, changes の何番目)
+    for (size_t k = 0; k < changes.size(); k++) byIndex.push_back({changes[k].index, int(k)});
+    std::sort(byIndex.begin(), byIndex.end());
+    auto findChange = [&](int index) -> const Change * {
+        const auto it = std::lower_bound(byIndex.begin(), byIndex.end(), std::pair<int, int>{index, -1});
+        return it != byIndex.end() && it->first == index ? &changes[size_t(it->second)] : nullptr;
+    };
 
     // 表: [ヘッダー][フォルダ表+ハッシュ表（元のまま）][ファイル表（無圧縮）][名前表（元のまま）][データ]
-    // ファイル表は無圧縮（方式 0: 先頭 4 バイトに大きさ）で、1 件ずつ書く（まとめた配列は作らない）
     const uint32_t fileBlockSize = uint32_t((4 + n * 16 + 3) & ~size_t(3));
     const uint64_t dirAndHashSize = _fileOff - _dirOff, namesSize = _dataOffset - _nameOff;
-
     uint8_t header[0x48];
     std::memcpy(header, _header, sizeof header);
     const uint32_t dirOff = 0x48;
@@ -298,7 +332,7 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     const uint32_t fileOff = dirOff + uint32_t(dirAndHashSize);
     const uint32_t nameOff = fileOff + fileBlockSize;
     uint32_t dataOff = nameOff + uint32_t(namesSize);
-    const uint32_t pad = (4 - dataOff % 4) % 4;
+    const uint32_t pad = (16 - dataOff % 16) % 16;   // データ領域の先頭も 16 バイトの境目にする
     dataOff += pad;
     WrU32(header + 0x04, dirOff);
     WrU32(header + 0x08, hashOff);
@@ -306,17 +340,22 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     WrU32(header + 0x10, nameOff);
     WrU32(header + 0x14, dataOff);
 
-    static const uint8_t zeros[4] = {};
-    constexpr size_t kChunk = 256 * 1024;
+    static const uint8_t zeros[16] = {};
     Bytes buf(kChunk);
-    // 元の fa の off から size バイトをそのまま写す
-    auto copy = [&](uint64_t off, uint64_t size) {
+    uint64_t done = 0;
+    // src の off から size バイトを写す
+    auto copy = [&](Source *src, uint64_t off, uint64_t size, bool count) {
         for (uint64_t left = size; left > 0;) {
-            size_t step = left > kChunk ? kChunk : size_t(left);
-            if (!_src->Read(off, buf.data(), step) || !out.Write(buf.data(), step)) return false;
+            const size_t step = left > kChunk ? kChunk : size_t(left);
+            if (!src->Read(off, buf.data(), step) || !out.Write(buf.data(), step)) return false;
             off += step;
             left -= step;
+            if (count) { done += step; if (progress) progress(done, newDataSize); }
         }
+        return true;
+    };
+    auto zerosOut = [&](uint64_t k) {
+        for (; k > 0;) { const size_t s2 = k > 16 ? 16 : size_t(k); if (!out.Write(zeros, s2)) return false; k -= s2; }
         return true;
     };
     auto writeFileTable = [&]() {
@@ -325,52 +364,52 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
         if (!out.Write(e, 4)) return false;
         for (size_t i = 0; i < n; i++) {
             const Arc0File f = FileAt(int(i));
+            const Change *ch = findChange(int(i));
             WrU32(e, f.crc32);
             WrU32(e + 4, f.nameOffsetInFolder);
-            WrU32(e + 8, newOffset[i]);
-            WrU32(e + 12, sizes[i]);
+            WrU32(e + 8, ch ? uint32_t(ch->newOff) : uint32_t(int64_t(f.offset) + shiftAt(f.offset)));
+            WrU32(e + 12, ch ? ch->newSize : f.size);
             if (!out.Write(e, 16)) return false;
         }
         return out.Write(zeros, fileBlockSize - (4 + n * 16));
     };
-    if (!out.Write(header, sizeof header) || !copy(_dirOff, dirAndHashSize) || !writeFileTable() || !copy(_nameOff, namesSize) ||
-        !out.Write(zeros, pad)) {
+    if (!out.Write(header, sizeof header) || !copy(_src, _dirOff, dirAndHashSize, false) || !writeFileTable() ||
+        !copy(_src, _nameOff, namesSize, false) || !out.Write(zeros, pad)) {
         error = "表を書き込めません";
         return false;
     }
 
-    // データを順に書く（元の fa を先頭から順に読むので速い）
-    uint64_t written = 0, done = 0;
-    for (int i : order) {
-        if (newOffset[i] < written) continue;   // 共有しているので書かない
-        const Arc0Content c = content(i);
+    // 1 ファイル分の新しい中身を書く
+    auto writeContent = [&](const Change &ch) {
+        const Arc0Content c = content(ch.index);
         if (c.kind == Arc0Content::Memory) {
-            if (!c.memory->empty() && !out.Write(c.memory->data(), c.memory->size())) { error = "書き込みに失敗しました"; return false; }
-        } else {
-            Source *src = c.kind == Arc0Content::Original ? _src : c.source;
-            uint64_t from = c.kind == Arc0Content::Original ? _dataOffset + FileAt(i).offset : c.offset;
-            for (uint64_t left = sizes[i]; left > 0;) {
-                size_t step = left > kChunk ? kChunk : size_t(left);
-                if (!src->Read(from, buf.data(), step)) { error = "読み込みに失敗しました: " + PathOf(int(i)); return false; }
-                if (c.patches) {
-                    const uint64_t rel = sizes[i] - left;   // このかたまりのファイル内での位置
-                    for (const Arc0Patch &p : *c.patches)
-                        for (uint32_t k = 0; k < 4; k++) {   // かたまりの境目をまたぐこともあるので 1 バイトずつ
-                            const uint64_t pos = uint64_t(p.offset) + k;
-                            if (pos >= rel && pos < rel + step) buf[size_t(pos - rel)] = uint8_t(p.value >> (8 * k));
-                        }
-                }
-                if (!out.Write(buf.data(), step)) { error = "書き込みに失敗しました"; return false; }
-                from += step;
-                left -= step;
-                done += step;
-                if (progress) progress(done, total);
-            }
+            if (!c.memory->empty() && !out.Write(c.memory->data(), c.memory->size())) return false;
+            done += c.memory->size();
+            if (progress) progress(done, newDataSize);
+            return true;
         }
-        uint32_t p = (4 - sizes[i] % 4) % 4;
-        if (!out.Write(zeros, p)) { error = "書き込みに失敗しました"; return false; }
-        written = newOffset[i] + sizes[i] + p;
-        if (c.kind == Arc0Content::Memory) { done += sizes[i]; if (progress) progress(done, total); }
+        if (c.kind == Arc0Content::External) return copy(c.source, c.offset, c.size, true);
+        return copy(_src, _dataOffset + ch.oldOff, ch.oldSize, true);
+    };
+    // データ: 元の領域を写しながら、その場で差し替えるものを入れる
+    uint64_t cursor = 0;   // 元のデータ領域の中の、次に写す位置
+    for (const Change &ch : changes) {
+        if (ch.append) continue;
+        if (ch.oldOff < cursor) continue;   // 重なり（普通は無い）
+        if (!copy(_src, _dataOffset + cursor, ch.oldOff - cursor, true) || !writeContent(ch) ||
+            !zerosOut(ch.newSlot - ch.newSize)) {
+            if (error.empty()) error = "書き込みに失敗しました: " + PathOf(ch.index);
+            return false;
+        }
+        cursor = ch.oldOff + ch.oldSlot;
+    }
+    if (cursor < oldDataSize && !copy(_src, _dataOffset + cursor, oldDataSize - cursor, true)) { error = "書き込みに失敗しました"; return false; }
+    // 末尾に足すもの
+    uint64_t at = uint64_t(int64_t(oldDataSize) + shift);
+    for (const Change &ch : changes) {
+        if (!ch.append) continue;
+        if (!zerosOut(ch.newOff - at) || !writeContent(ch)) { error = "書き込みに失敗しました: " + PathOf(ch.index); return false; }
+        at = ch.newOff + ch.newSize;
     }
     return true;
 }

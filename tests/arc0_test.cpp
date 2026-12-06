@@ -25,7 +25,7 @@ int main(int argc, char **argv) {
     Arc0 a;
     CHECK(a.Open(src, err, {"data/res/map/t101d01/"}));
     CHECK(a.CrcLookup());   // 名前を捨てて CRC で探している
-    CHECK(a.FileCount() == 5);
+    CHECK(a.FileCount() == 6);
     int idx = a.Find("/data/res/character/chara_base_0.04c.cfg.bin");
     CHECK(idx >= 0);
     Bytes b;
@@ -35,11 +35,19 @@ int main(int argc, char **argv) {
     CHECK(a.Find("yw2_root.bin") >= 0);
     CHECK(a.ListFolder("data/res/character/").empty());   // 名前を残していないフォルダ
 
-    Bytes repl(1001, 0xAB);   // 大きさが変わる
+    Bytes repl(1001, 0xAB);   // 大きさが変わる（途中のファイルが広がるので、後ろがずれる）
+    // 共有しているショップの片方を変える → もう片方はそのまま。pck は共有させない印だけ
+    const int shop = a.Find("data/res/shop/shop_shpN024.cfg.bin"), copyIdx = a.Find("data/res/shop/shop_copy.cfg.bin");
+    CHECK(shop >= 0 && copyIdx >= 0 && a.FileAt(shop).offset == a.FileAt(copyIdx).offset);
+    Bytes shopNew(17, 0x5A);
     {
         FileSink out(argv[2]);
-        CHECK(a.Write(out, [&](int i) { Arc0Content c; if (i == idx) { c.kind = Arc0Content::Memory; c.memory = &repl; } return c; },
-                      nullptr, err));
+        CHECK(a.Write(out, [&](int i) {
+            Arc0Content c;
+            if (i == idx) { c.kind = Arc0Content::Memory; c.memory = &repl; }
+            if (i == shop) { c.kind = Arc0Content::Memory; c.memory = &shopNew; }
+            if (i == copyIdx) c.unique = true;
+            return c; }, nullptr, err));
     }
     FileSource src2(argv[2]);
     Arc0 b2;
@@ -49,7 +57,13 @@ int main(int argc, char **argv) {
         CHECK(a.ReadFile(int(i), x));
         int j = b2.FindSame(a, int(i));
         CHECK(j >= 0 && b2.ReadFile(j, y));
-        if (int(i) == idx) CHECK(y == repl); else CHECK(x == y);
+        if (int(i) == idx) CHECK(y == repl); else if (int(i) == shop) CHECK(y == shopNew); else CHECK(x == y);
+    }
+    // 変えたものと共有させないものは、ほかと位置が重ならない
+    const int s2 = b2.FindSame(a, shop), c2 = b2.FindSame(a, copyIdx);
+    for (size_t j = 0; j < b2.FileCount(); j++) {
+        if (int(j) != s2) CHECK(b2.FileAt(int(j)).offset != b2.FileAt(s2).offset);
+        if (int(j) != c2) CHECK(b2.FileAt(int(j)).offset != b2.FileAt(c2).offset);
     }
     std::printf("OK %s\n", argv[1]);
     return 0;

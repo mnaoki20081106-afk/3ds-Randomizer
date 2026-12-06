@@ -27,13 +27,6 @@ struct Arc0Dir {
 };
 
 // 一部分の書き換え（ファイルの先頭からの位置と、新しい 4 バイトの値）。
-// 何千件にもなるので、1 件 8 バイトで持つ（小さな配列を件数分作ると、管理の分でメモリが足りなくなる）
-struct Arc0Patch {
-    uint32_t offset;
-    uint32_t value;
-};
-using Arc0Patches = std::vector<Arc0Patch>;
-
 // 書き出し時の、1 ファイル分の中身
 struct Arc0Content {
     enum Kind { Original, Memory, External } kind = Original;
@@ -41,7 +34,6 @@ struct Arc0Content {
     Source *source = nullptr;          // External（例: 更新データ側の fa）
     uint64_t offset = 0;               // External: source の中の位置（絶対）
     uint32_t size = 0;                 // External
-    const Arc0Patches *patches = nullptr;   // Original / External: 読みながら当てる書き換え
     bool unique = false;               // ほかのファイルと中身を共有させない（後でその場で書き換えるもの）
 };
 

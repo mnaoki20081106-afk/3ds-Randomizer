@@ -156,6 +156,12 @@ public:
     SdSink(Handle h, u8 *buf, size_t cap) : _h(h), _buf(buf), _cap(cap) {}
     bool Write(const void *data, size_t n) override {
         const u8 *p = static_cast<const u8 *>(data);
+        if (n >= _cap) {   // 大きいかたまりは溜めずにそのまま書く（バッファは小さい書き込みをまとめる用）
+            u32 written = 0;
+            if (!Flush() || R_FAILED(FSFILE_Write(_h, &written, _pos, p, u32(n), 0)) || written != n) return false;
+            _pos += n;
+            return true;
+        }
         while (n > 0) {
             size_t step = _cap - _used < n ? _cap - _used : n;
             std::memcpy(_buf + _used, p, step);
@@ -503,7 +509,7 @@ bool DoGenerate(std::string &error, std::string &report) {
         rp = r.get();
         if (!rp->RunTables([&](const char *s) { prog.Step(s, 8); }, error)) return false;
 
-        const size_t cap = 256 * 1024;
+        const size_t cap = 16 * 1024;   // 表の小さい書き込みをまとめる分だけ（データは Write の 128KB のかたまりで直接書く）
         if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
         std::vector<u8> buf(cap);
 

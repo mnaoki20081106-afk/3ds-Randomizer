@@ -23,8 +23,10 @@ files={
  'data/res/character/chara_base_0.04c.cfg.bin': b'BASE'*50,
  'data/res/map/t101d01/t101d01.pck': b'PCK!'*40+b'x',
  'data/res/shop/shop_shpN024.cfg.bin': b'shop'*30,
+ 'data/res/shop/shop_copy.cfg.bin': b'shop'*30,   # 上と同じ中身（データを共有させる）
  'yw2_root.bin': b'root',
 }
+seen={}
 mode=sys.argv[2] if len(sys.argv)>2 else 'none'
 comp={'none':none,'lz10':lz10,'zlib':zl}[mode]
 dirs={}
@@ -38,6 +40,9 @@ for d in sorted(dirs):
     for f in fl:
         nb=f.encode()+b'\0'; names+=nb
         content=files[d+f]
+        if content in seen:   # 同じ中身は同じ位置を使う（本物の fa にもありうる）
+            local.append((crc(f),noff,seen[content],len(content))); noff+=len(nb); continue
+        seen[content]=len(data)
         local.append((crc(f),noff,len(data),len(content))); noff+=len(nb)
         data+=content
         while len(data)%4: data.append(0)
