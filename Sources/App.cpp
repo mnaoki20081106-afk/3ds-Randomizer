@@ -36,7 +36,8 @@ void Trace(const std::string &line) {
     File f;
     if (File::Open(f, kTraceFile, File::WRITE | File::CREATE | File::APPEND) != File::OPResult::SUCCESS) return;
     const u32 ms = u32((svcGetSystemTick() - g_traceStart) / (SYSCLOCK_ARM11 / 1000));
-    const std::string s = Utils::Format("[%6lu.%03lu] ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000)) + line + "\n";
+    const std::string s = Utils::Format("[%6lu.%03lu] (空き %4u KB) ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000),
+                                        unsigned(ui::FreeHeapBytes() >> 10)) + line + "\n";
     f.Write(s.data(), s.size());
     f.Close();
 }
@@ -447,7 +448,9 @@ bool DoGenerate(std::string &error, std::string &report) {
     prog.Step("fa の表を読み込み中");
     rnd::Arc0 base, update;
     if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
+    Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
     if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
+    if (hasUpdate) Trace(Utils::Format("  更新データの fa: %u ファイル", unsigned(update.FileCount())));
 
     prog.SetPhase("2/3 ランダム化", 30, 100);
     rnd::FileStore store(base, hasUpdate ? &update : nullptr);
@@ -585,6 +588,8 @@ bool Generate() {
     }
     // 前回の途中経過を消して、最初から書く
     File::Remove(kTraceFile);
+    // 大きな確保の前に空きを確かめる。CTRPF 自身もメモリを使うので 192KB は残す（足りないとゲームごと落ちる）
+    rnd::MemCheck() = [](size_t bytes) { return ui::HeapRoom(bytes + 192 * 1024); };
     g_traceStart = svcGetSystemTick();
     Trace(std::string("生成開始 ") + PLUGIN_VERSION + Utils::Format(" シード %lu 空きメモリ %u KB", (unsigned long)g_opt.seed, unsigned(ui::FreeHeapBytes() >> 10)));
     Save();

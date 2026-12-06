@@ -8,6 +8,14 @@
 namespace rnd {
 using Bytes = std::vector<uint8_t>;
 
+// 大きな確保の前に空きを確かめる関数（3DS ではプラグインのヒープを見る。PC では設定しない＝いつでも OK）。
+// 足りないときに std::vector が確保に失敗すると、プラグインごと落ちるため
+using MemoryCheck = bool (*)(size_t bytes);
+inline MemoryCheck &MemCheck() { static MemoryCheck f = nullptr; return f; }
+inline bool Room(size_t bytes) { return !MemCheck() || MemCheck()(bytes); }
+// Level-5 圧縮の先頭 4 バイトにある、展開後の大きさ
+inline uint32_t Level5Size(const uint8_t *p) { return (p[0] >> 3) | (p[1] << 5) | (p[2] << 13) | (uint32_t(p[3]) << 21); }
+
 inline uint32_t RdU32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (uint32_t(p[3]) << 24); }
 inline uint16_t RdU16(const uint8_t *p) { return uint16_t(p[0] | (p[1] << 8)); }
 inline int32_t RdI32(const uint8_t *p) { return int32_t(RdU32(p)); }

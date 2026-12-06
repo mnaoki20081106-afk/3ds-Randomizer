@@ -1,5 +1,6 @@
 #include "Arc0.hpp"
 #include <algorithm>
+#include <cstdio>
 #include "Level5Compress.hpp"
 
 namespace rnd {
@@ -40,33 +41,42 @@ bool Arc0::Open(Source &src, std::string &error) {
         return false;
     }
 
-    Bytes raw, plain;
-    if (!ReadBlock(src, _dirOff, _fileOff - _dirOff, _dirAndHashRaw)) { error = "フォルダ表を読めません"; return false; }
-    if (!Level5Decompress(_dirAndHashRaw.data(), _hashOff - _dirOff, plain) || plain.size() < size_t(dirCount) * 20) {
-        error = "フォルダ表を展開できません";
-        return false;
-    }
+    // 表を読むのに要るメモリ（圧縮されたもの + 展開したもの）があるか確かめてから読む
+    auto readTable = [&](uint64_t off, uint64_t size, Bytes &plain, const char *what) {
+        Bytes raw;
+        if (size < 4 || !Room(size_t(size))) { error = std::string(what) + ": メモリが足りません"; return false; }
+        if (!ReadBlock(src, off, size, raw)) { error = std::string(what) + "を読めません"; return false; }
+        const uint32_t need = Level5Size(raw.data());
+        if (!Room(size_t(need) * 2)) {
+            char b[96];
+            std::snprintf(b, sizeof b, "%s: メモリが足りません（展開に約 %u KB 必要）", what, unsigned(need * 2 / 1024));
+            error = b;
+            return false;
+        }
+        if (!Level5Decompress(raw.data(), raw.size(), plain)) { error = std::string(what) + "を展開できません"; return false; }
+        return true;
+    };
+
+    Bytes plain;
+    if (!readTable(_dirOff, _hashOff - _dirOff, plain, "フォルダ表")) return false;
+    if (plain.size() < size_t(dirCount) * 20) { error = "フォルダ表が短すぎます"; return false; }
     _dirs.resize(dirCount);
     for (int i = 0; i < dirCount; i++) {
         const uint8_t *p = plain.data() + i * 20;
         _dirs[i] = {RdU32(p), RdU16(p + 4), int16_t(RdU16(p + 6)), RdU16(p + 8), int16_t(RdU16(p + 10)), RdI32(p + 12), RdI32(p + 16)};
     }
 
-    if (!ReadBlock(src, _fileOff, _nameOff - _fileOff, raw) || !Level5Decompress(raw.data(), raw.size(), plain) ||
-        plain.size() < size_t(fileCount) * 16) {
-        error = "ファイル表を読めません";
-        return false;
-    }
+    if (!readTable(_fileOff, _nameOff - _fileOff, plain, "ファイル表")) return false;
+    if (plain.size() < size_t(fileCount) * 16) { error = "ファイル表が短すぎます"; return false; }
+    if (!Room(size_t(fileCount) * 18)) { error = "ファイル表: メモリが足りません"; return false; }
     _files.resize(fileCount);
     for (int i = 0; i < fileCount; i++) {
         const uint8_t *p = plain.data() + i * 16;
         _files[i] = {RdU32(p), RdU32(p + 4), RdU32(p + 8), RdU32(p + 12)};
     }
+    Bytes().swap(plain);
 
-    if (!ReadBlock(src, _nameOff, _dataOffset - _nameOff, _namesRaw) || !Level5Decompress(_namesRaw.data(), _namesRaw.size(), _names)) {
-        error = "名前表を読めません";
-        return false;
-    }
+    if (!readTable(_nameOff, _dataOffset - _nameOff, _names, "名前表")) return false;
 
     _dirNames.clear();
     _dirByName.clear();
@@ -180,24 +190,27 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     }
 
     // 表: [ヘッダー][フォルダ表+ハッシュ表（元のまま）][ファイル表（無圧縮）][名前表（元のまま）][データ]
-    Bytes fileTable(n * 16);
+    // ファイル表は無圧縮（方式 0: 先頭 4 バイトに大きさ）で直接作る
+    if (!Room(n * 16 + 4 + 256 * 1024)) { error = "書き出し: メモリが足りません"; return false; }
+    Bytes fileBlock(4 + n * 16);
+    WrU32(fileBlock.data(), uint32_t(n * 16) << 3);
     for (size_t i = 0; i < n; i++) {
-        uint8_t *p = fileTable.data() + i * 16;
+        uint8_t *p = fileBlock.data() + 4 + i * 16;
         WrU32(p, _files[i].crc32);
         WrU32(p + 4, _files[i].nameOffsetInFolder);
         WrU32(p + 8, newOffset[i]);
         WrU32(p + 12, sizes[i]);
     }
-    Bytes fileBlock = Level5WrapNone(fileTable);
     while (fileBlock.size() % 4) fileBlock.push_back(0);
+    const uint64_t dirAndHashSize = _fileOff - _dirOff, namesSize = _dataOffset - _nameOff;
 
     uint8_t header[0x48];
     std::memcpy(header, _header, sizeof header);
     const uint32_t dirOff = 0x48;
     const uint32_t hashOff = dirOff + (_hashOff - _dirOff);
-    const uint32_t fileOff = dirOff + uint32_t(_dirAndHashRaw.size());
+    const uint32_t fileOff = dirOff + uint32_t(dirAndHashSize);
     const uint32_t nameOff = fileOff + uint32_t(fileBlock.size());
-    uint32_t dataOff = nameOff + uint32_t(_namesRaw.size());
+    uint32_t dataOff = nameOff + uint32_t(namesSize);
     const uint32_t pad = (4 - dataOff % 4) % 4;
     dataOff += pad;
     WrU32(header + 0x04, dirOff);
@@ -207,15 +220,26 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     WrU32(header + 0x14, dataOff);
 
     static const uint8_t zeros[4] = {};
-    if (!out.Write(header, sizeof header) || !out.Write(_dirAndHashRaw.data(), _dirAndHashRaw.size()) ||
-        !out.Write(fileBlock.data(), fileBlock.size()) || !out.Write(_namesRaw.data(), _namesRaw.size()) || !out.Write(zeros, pad)) {
+    constexpr size_t kChunk = 256 * 1024;
+    Bytes buf(kChunk);
+    // 元の fa の off から size バイトをそのまま写す
+    auto copy = [&](uint64_t off, uint64_t size) {
+        for (uint64_t left = size; left > 0;) {
+            size_t step = left > kChunk ? kChunk : size_t(left);
+            if (!_src->Read(off, buf.data(), step) || !out.Write(buf.data(), step)) return false;
+            off += step;
+            left -= step;
+        }
+        return true;
+    };
+    if (!out.Write(header, sizeof header) || !copy(_dirOff, dirAndHashSize) || !out.Write(fileBlock.data(), fileBlock.size()) ||
+        !copy(_nameOff, namesSize) || !out.Write(zeros, pad)) {
         error = "表を書き込めません";
         return false;
     }
+    Bytes().swap(fileBlock);
 
     // データを順に書く（元の fa を先頭から順に読むので速い）
-    constexpr size_t kChunk = 256 * 1024;
-    Bytes buf(kChunk);
     uint64_t written = 0, done = 0;
     for (int i : order) {
         if (newOffset[i] < written) continue;   // 共有しているので書かない

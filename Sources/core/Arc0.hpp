@@ -71,8 +71,7 @@ private:
     uint8_t _header[0x48] = {};
     uint32_t _dirOff = 0, _hashOff = 0, _fileOff = 0, _nameOff = 0;
     uint64_t _dataOffset = 0;
-    Bytes _dirAndHashRaw;   // フォルダ表とハッシュ表（元のまま、圧縮されたまま）
-    Bytes _namesRaw;        // 名前表（元のまま）
+    // フォルダ表・ハッシュ表・名前表の圧縮されたままのデータは持たない（書き出す時に元の fa から読み直す）
     std::vector<Arc0Dir> _dirs;
     std::vector<Arc0File> _files;
     // パスは全ファイル分を文字列で持たない（数万ファイルあるとプラグインのヒープが足りない）
