@@ -263,7 +263,7 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
         case Arc0Content::Memory: sizes[i] = uint32_t(c.memory->size()); break;
         case Arc0Content::External: sizes[i] = c.size; break;
         }
-        original[i] = c.kind == Arc0Content::Original && !c.patches;
+        original[i] = c.kind == Arc0Content::Original && !c.patches && !c.unique;
         total += sizes[i];
     }
 

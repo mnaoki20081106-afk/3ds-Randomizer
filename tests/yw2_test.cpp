@@ -18,6 +18,16 @@ struct FileSink : Sink {
     bool Write(const void *b, size_t n) override { return std::fwrite(b, 1, n, f) == n; }
     bool WriteAt(uint64_t, const void *, size_t) override { return false; }
 };
+// 書き出した fa をその場で書き換える用（読み書き）
+struct RwFile : Source, Sink {
+    FILE *f;
+    explicit RwFile(const char *p) { f = std::fopen(p, "r+b"); }
+    ~RwFile() { if (f) std::fclose(f); }
+    bool Read(uint64_t off, void *b, size_t n) override { return std::fseek(f, long(off), SEEK_SET) == 0 && std::fread(b, 1, n, f) == n; }
+    uint64_t Size() override { std::fseek(f, 0, SEEK_END); return std::ftell(f); }
+    bool Write(const void *, size_t) override { return false; }
+    bool WriteAt(uint64_t off, const void *b, size_t n) override { return std::fseek(f, long(off), SEEK_SET) == 0 && std::fwrite(b, 1, n, f) == n; }
+};
 #define CHECK(c) do { if (!(c)) { std::printf("NG: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
 
 static bool ReadPath(Arc0 &a, const char *p, Bytes &out) { int i = a.Find(p); return i >= 0 && a.ReadFile(i, out); }
@@ -38,12 +48,21 @@ int main(int, char **argv) {
 
     FileStore store(base, &update);
     Yw2Randomizer r(store, o);
-    if (!r.Run([](const char *s) { std::printf("  - %s\n", s); }, err)) { std::printf("NG run: %s\n", err.c_str()); return 1; }
+    if (!r.RunTables([](const char *s) { std::printf("  - %s\n", s); }, err)) { std::printf("NG run: %s\n", err.c_str()); return 1; }
     {
         FileSink out(argv[3]);
         CHECK(base.Write(out, [&](int i) { return store.ContentForBase(i); }, nullptr, err));
         FileSink out2(argv[4]);
         CHECK(update.Write(out2, [&](int i) { return store.ContentForUpdate(i); }, nullptr, err));
+    }
+    {
+        // 2 段目: 書き出した fa を開き直して、マップ・ショップをその場で書き換える
+        RwFile wb(argv[3]), wu(argv[4]);
+        Arc0 ab, au;
+        CHECK(ab.Open(wb, err) && au.Open(wu, err));
+        FileStore ws(ab, &au);
+        ws.SetOutputs(&wb, &wu);
+        if (!r.RunInPlace(ws, [](const char *s) { std::printf("  - %s\n", s); }, err)) { std::printf("NG in place: %s\n", err.c_str()); return 1; }
     }
     FileSource os(argv[3]), ous(argv[4]);
     Arc0 ob, ou;
@@ -66,6 +85,9 @@ int main(int, char **argv) {
     CHECK(ReadPath(ou, "data/res/update_only.bin", a) && a.size() == 3);
     // 詰み防止: クエストの要求がジバニャンに
     CHECK(ReadPath(ob, "data/res/quest/quest_config_0.06b.cfg.bin", a) && RdU32(a.data() + 28) == 3316480669u);
+    // ショップ（2 段目で書き換え）: 詰み防止のアイテムが入っている
+    CHECK(ReadPath(ob, "data/res/shop/shop_shpN024.cfg.bin", a));
+    CHECK(RdU32(a.data() + 148) == 1022733316u);
     // t131g00.pck のパッチ
     CHECK(ReadPath(ob, "data/res/map/t131g00/t131g00.pck", a) && RdU32(a.data() + 8052) == 3245191076u && a.size() == 10200);
     // chara_param: 新しい進化で大きさが変わることがある。文字列は最後に残る
@@ -86,7 +108,7 @@ int main(int, char **argv) {
         q.baseStat = StatMode::RankBased;
         FileStore st(base, &update);
         Yw2Randomizer rr(st, q);
-        CHECK(rr.Run(nullptr, err));
+        CHECK(rr.RunTables(nullptr, err));
         Bytes *pp = st.Get("data/res/character/chara_param_0.03a.cfg.bin"), *bb = st.Get("data/res/character/chara_base_0.04c.cfg.bin");
         CHECK(pp && bb);
         long pm = FindU32(*pp, 4008683570u, 0), bm = FindU32(*bb, 1986558032u, 0);

@@ -1,5 +1,7 @@
 // 妖怪ウォッチ2 真打 (JP) のランダマイザー本体。元の exe（YKWrandomizer 1.4.0.8 の日本語版）の処理を移したもの。
-// 本体の fa（と、あれば更新データの fa）を読み、変えるファイルだけをメモリに持って、書き出し時に差し替える。
+// 2 段に分けて、メモリに溜めるものを少なくする:
+//   1. RunTables: 大きさが変わりうる表（妖怪・魂・ガシャなど）をメモリで変え、fa を書き出す時に差し替える
+//   2. RunInPlace: 書き出した fa を開き直し、マップ・ショップを 1 つずつ読んで、その場で書き換えてすぐ捨てる
 #pragma once
 #include <functional>
 #include <map>
@@ -78,55 +80,56 @@ struct Fusion {
     uint32_t base = 0, material = 0, evolveTo = 0, fusionId = 0;
 };
 
-// 本体と更新データの fa をまとめて扱う。変えたファイルはここに持つ
+// 本体と更新データの fa をまとめて扱う。変えたファイル（中身ごと）はここに持つ
 class FileStore {
 public:
     FileStore(Arc0 &base, Arc0 *update) : _base(base), _update(update) {}
     bool Has(const std::string &path) const { return _base.Find(path) >= 0; }
     // 中身（更新データにあればそちら。元の exe の MergeUpdate と同じ）。無ければ nullptr
     Bytes *Get(const std::string &path);
-    // 読むだけ（覚えない）。大きいマップの pck 用
+    // 読むだけ（覚えない）
     bool Load(const std::string &path, Bytes &out) const;
     // 一部だけ読む（更新データにあればそちら）。大きさは SizeOf
     bool ReadRange(const std::string &path, size_t offset, void *buf, size_t size) const;
     size_t SizeOf(const std::string &path) const;
-    // Get で取った中身を書き換えたことにする
+    // Get で取った中身を書き換えたことにする（書き出し時に差し替える）
     void MarkChanged(const std::string &path) { _changed.insert(Key(path)); }
-    // 大きいファイルの一部を書き換える（中身は書き出す時に作る）
-    void Patch(const std::string &path, size_t offset, uint32_t value);
     // ファイルが無い / メモリが足りない を見分けた Get。失敗したら error に理由を入れて nullptr
     Bytes *Need(const std::string &path, const char *what, std::string &error);
-    // 変えていないものを忘れる（メモリ節約）
-    void Forget(const std::string &path);
     std::vector<std::string> SubFolders(const std::string &dir) const;
     std::vector<std::string> FilesIn(const std::string &dir) const { return _base.ListFolder(dir); }
 
+    // 後でその場で書き換えるファイル。書き出しの時、ほかのファイルと中身を共有させない
+    void MarkInPlace(const std::string &path);
     // 書き出し用: その fa の index 番目のファイルの中身
     Arc0Content ContentForBase(int index);
     Arc0Content ContentForUpdate(int index);
-    size_t ChangedCount() const { return _changed.size() + _patches.size(); }
+
+    // 書き出した fa の上で使う時: 書き込み先（本体用・更新データ用）
+    void SetOutputs(Sink *baseOut, Sink *updateOut) { _baseOut = baseOut; _updateOut = updateOut; }
+    // ファイルの一部をその場で書き換える（両方の fa にあれば両方）。大きさは変わらない
+    bool WriteRange(const std::string &path, size_t offset, const void *data, size_t size, std::string &error);
 
 private:
     static std::string Key(const std::string &path);
     Arc0 &_base;
     Arc0 *_update;
+    Sink *_baseOut = nullptr, *_updateOut = nullptr;
     std::map<std::string, Bytes> _cache;
     std::set<std::string> _changed;
-    std::map<std::string, Arc0Patches> _patches;
-    struct Entry {
-        const Bytes *memory;
-        const Arc0Patches *patches;
-    };
+    std::set<int> _inPlaceBase, _inPlaceUpdate;
     void PrepareWrite();
     bool _prepared = false;
-    std::map<int, Entry> _baseEntries, _updateEntries;   // 書き換えたファイルだけ（ファイル番号 → 中身）
+    std::map<int, const Bytes *> _baseEntries, _updateEntries;   // 変えたファイルだけ（ファイル番号 → 中身）
 };
 
 class Yw2Randomizer {
 public:
-    Yw2Randomizer(FileStore &files, const Options &opt) : _files(files), _opt(opt), _rng(opt.seed) {}
-    // 全部の処理（元の exe の「ランダム化して保存」と同じ順番）。step(名前) は進み具合の表示用
-    bool Run(const std::function<void(const char *)> &step, std::string &error);
+    Yw2Randomizer(FileStore &files, const Options &opt) : _files(&files), _opt(opt), _rng(opt.seed) {}
+    // 1 段目: 表のランダム化（この後 files の fa を書き出す）。step(名前) は進み具合の表示用
+    bool RunTables(const std::function<void(const char *)> &step, std::string &error);
+    // 2 段目: 書き出した fa の FileStore（SetOutputs 済み）に替えて、マップ・ショップをその場で書き換える
+    bool RunInPlace(FileStore &written, const std::function<void(const char *)> &step, std::string &error);
     // ランダム化のログ（random_log.txt）
     std::string Log() const;
 
@@ -144,12 +147,13 @@ private:
     bool RandomizeShop(std::string &error);
     bool RandomizeCrank(std::string &error);
     bool FixStory(std::string &error);
+    bool FixStoryInPlace(std::string &error);
     Yokai *FindYokai(uint32_t paramId);
     std::vector<uint32_t> Ids(bool scoutable, bool rankE = false) const;
     uint32_t RandomItem();
     int ScaleLevel(int level, int pct) const;
 
-    FileStore &_files;
+    FileStore *_files;
     Options _opt;
     Rng _rng;
     std::vector<Yokai> _yokais;

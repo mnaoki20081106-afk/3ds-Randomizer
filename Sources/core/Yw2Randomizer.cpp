@@ -129,10 +129,6 @@ bool FileStore::Load(const std::string &path, Bytes &out) const {
     return _base.ReadFile(bi, out);
 }
 
-void FileStore::Patch(const std::string &path, size_t offset, uint32_t value) {
-    _patches[Key(path)].push_back({uint32_t(offset), value});
-}
-
 Bytes *FileStore::Need(const std::string &path, const char *what, std::string &error) {
     if (Bytes *b = Get(path)) return b;
     char buf[160];
@@ -140,11 +136,6 @@ Bytes *FileStore::Need(const std::string &path, const char *what, std::string &e
     else std::snprintf(buf, sizeof buf, "%sを読むメモリが足りません（%u KB のファイル）", what, unsigned(SizeOf(path) / 1024));
     error = std::string(buf) + "\n" + Key(path);
     return nullptr;
-}
-
-void FileStore::Forget(const std::string &path) {
-    const std::string key = Key(path);
-    if (!_changed.count(key)) _cache.erase(key);
 }
 
 std::vector<std::string> FileStore::SubFolders(const std::string &dir) const {
@@ -183,35 +174,37 @@ size_t FileStore::SizeOf(const std::string &path) const {
     return i >= 0 ? arc->FileAt(i).size : 0;
 }
 
-// 書き換えたファイル（中身ごと / 一部だけ）を、本体・更新データの fa のファイル番号に結び付ける（最初の 1 回だけ）。
-// 全ファイルのパスを作るとメモリが足りないので、パスからは書き換えたものだけを引く
+void FileStore::MarkInPlace(const std::string &path) {
+    const std::string key = Key(path);
+    const int bi = _base.Find(key);
+    if (bi >= 0) _inPlaceBase.insert(bi);
+    const int ui = _update ? _update->Find(key) : -1;
+    if (ui >= 0) _inPlaceUpdate.insert(ui);
+}
+
+// 変えたファイルを、本体・更新データの fa のファイル番号に結び付ける（最初の 1 回だけ）
 void FileStore::PrepareWrite() {
     if (_prepared) return;
     _prepared = true;
-    auto add = [&](const std::string &key, const Bytes *memory, const Arc0Patches *patches) {
-        const Entry e{memory, patches};
+    for (const std::string &key : _changed) {
         const int bi = _base.Find(key);
-        if (bi < 0) return;   // 本体に無いものは元の exe でも触らない
-        _baseEntries[bi] = e;
-        if (_update) {
-            const int ui = _update->Find(key);
-            if (ui >= 0) _updateEntries[ui] = e;
-        }
-    };
-    for (const std::string &key : _changed) add(key, &_cache[key], nullptr);
-    for (const auto &p : _patches) if (!_changed.count(p.first)) add(p.first, nullptr, &p.second);
+        if (bi < 0) continue;   // 本体に無いものは元の exe でも触らない
+        _baseEntries[bi] = &_cache[key];
+        const int ui = _update ? _update->Find(key) : -1;
+        if (ui >= 0) _updateEntries[ui] = &_cache[key];
+    }
 }
 
 Arc0Content FileStore::ContentForBase(int index) {
     PrepareWrite();
     Arc0Content c;
+    c.unique = _inPlaceBase.count(index) > 0;
     auto it = _baseEntries.find(index);
-    if (it != _baseEntries.end() && it->second.memory) {
+    if (it != _baseEntries.end()) {
         c.kind = Arc0Content::Memory;
-        c.memory = it->second.memory;
+        c.memory = it->second;
         return c;
     }
-    if (it != _baseEntries.end()) c.patches = it->second.patches;
     // 更新データに同じファイルがあれば、そちらの中身にする（元の exe の MergeUpdate）
     const int ui = _update ? _update->FindSame(_base, index) : -1;
     if (ui >= 0) {
@@ -227,23 +220,36 @@ Arc0Content FileStore::ContentForBase(int index) {
 Arc0Content FileStore::ContentForUpdate(int index) {
     PrepareWrite();
     Arc0Content c;
+    c.unique = _inPlaceUpdate.count(index) > 0;
     auto it = _updateEntries.find(index);
-    if (it == _updateEntries.end()) return c;
-    if (it->second.memory) {
+    if (it != _updateEntries.end()) {
         c.kind = Arc0Content::Memory;
-        c.memory = it->second.memory;
-    } else {
-        c.patches = it->second.patches;
+        c.memory = it->second;
     }
     return c;
+}
+
+bool FileStore::WriteRange(const std::string &path, size_t offset, const void *data, size_t size, std::string &error) {
+    const std::string key = Key(path);
+    _cache.erase(key);   // 覚えている中身は古くなる
+    auto put = [&](Arc0 &arc, Sink *out) {
+        const int i = arc.Find(key);
+        if (i < 0) return true;
+        const Arc0File f = arc.FileAt(i);
+        if (!out || offset + size > f.size) { error = "書き換える位置がファイルの外です: " + key; return false; }
+        if (!out->WriteAt(arc.DataOffset() + f.offset + offset, data, size)) { error = "SD への書き込みに失敗しました: " + key; return false; }
+        return true;
+    };
+    if (_base.Find(key) < 0) { error = "ファイルが fa にありません: " + key; return false; }
+    return put(_base, _baseOut) && (!_update || put(*_update, _updateOut));
 }
 
 // ---------------------------------------------------------------------------
 // 妖怪の表
 // ---------------------------------------------------------------------------
 bool Yw2Randomizer::LoadYokais(std::string &error) {
-    Bytes *param = _files.Get(kCharaParam);
-    Bytes *base = _files.Get(kCharaBase);
+    Bytes *param = _files->Get(kCharaParam);
+    Bytes *base = _files->Get(kCharaBase);
     if (!param || !base) { error = "chara_param / chara_base が見つかりません"; return false; }
     Table pt, bt, et;
     if (!pt.Find(*param, kParamMagic, kParamSize) || !bt.Find(*base, kBaseMagic, kBaseSize) || !et.Find(*param, kEvoMagic, kEvoSize)) {
@@ -298,7 +304,7 @@ bool Yw2Randomizer::LoadYokais(std::string &error) {
         _evolutions.push_back(ev);
     }
 
-    Bytes *combine = _files.Get(kCombine);
+    Bytes *combine = _files->Get(kCombine);
     Table ct;
     if (!combine || !ct.Find(*combine, kCombineMagic, kFusionSize)) { error = "合体の表が読めません"; return false; }
     _fusions.clear();
@@ -319,7 +325,7 @@ bool Yw2Randomizer::SaveYokais(std::string &error) {
     for (size_t i = 0; i < _evolutions.size(); i++)
         if (Yokai *y = FindYokai(_evolutions[i].base)) y->evolveOffset = int(i);
 
-    Bytes *param = _files.Get(kCharaParam);
+    Bytes *param = _files->Get(kCharaParam);
     Table pt, et;
     if (!param || !pt.Find(*param, kParamMagic, kParamSize) || !et.Find(*param, kEvoMagic, kEvoSize)) { error = "chara_param を書けません"; return false; }
     const Bytes &in = *param;
@@ -371,9 +377,9 @@ bool Yw2Randomizer::SaveYokais(std::string &error) {
     WrU32(w.data.data(), uint32_t(headerCount - pt.count - et.count + pt.count + int(_evolutions.size())));
     WrU32(w.data.data() + 4, newStringOff);
     *param = std::move(w.data);
-    _files.MarkChanged(kCharaParam);
+    _files->MarkChanged(kCharaParam);
 
-    Bytes *base = _files.Get(kCharaBase);
+    Bytes *base = _files->Get(kCharaBase);
     Table bt;
     if (!base || !bt.Find(*base, kBaseMagic, kBaseSize)) { error = "chara_base を書けません"; return false; }
     for (int i = 0; i < bt.count; i++) {
@@ -388,14 +394,14 @@ bool Yw2Randomizer::SaveYokais(std::string &error) {
         WrU32(b + 108, uint32_t(y->tribe));
         WrU32(b + 112, y->isClassic ? 1 : 0);
     }
-    _files.MarkChanged(kCharaBase);
+    _files->MarkChanged(kCharaBase);
 
     // 合体（数は変わらないので EvolveTo だけ書き換える）
-    Bytes *combine = _files.Get(kCombine);
+    Bytes *combine = _files->Get(kCombine);
     Table ct;
     if (!combine || !ct.Find(*combine, kCombineMagic, kFusionSize) || ct.count != int(_fusions.size())) { error = "合体の表を書けません"; return false; }
     for (int i = 0; i < ct.count; i++) WrU32(combine->data() + ct.start + i * kFusionSize + 28, _fusions[i].evolveTo);
-    _files.MarkChanged(kCombine);
+    _files->MarkChanged(kCombine);
     return true;
 }
 
@@ -486,7 +492,7 @@ void Yw2Randomizer::RemoveUnscoutable() {
 }
 
 bool Yw2Randomizer::RandomizeSoul(std::string &error) {
-    Bytes *data = _files.Get(kSoul);
+    Bytes *data = _files->Get(kSoul);
     if (!data) { error = "魂の表が見つかりません"; return false; }
     // 元の exe の GetSoulYokaiOffsets
     std::vector<size_t> offsets;
@@ -515,12 +521,12 @@ bool Yw2Randomizer::RandomizeSoul(std::string &error) {
         pool.erase(pool.begin() + k);
     }
     for (size_t i = 0; i < offsets.size(); i++) WrU32(*data, offsets[i], souls[i]);
-    _files.MarkChanged(kSoul);
+    _files->MarkChanged(kSoul);
     return true;
 }
 
 bool Yw2Randomizer::RandomizeLegendary(std::string &error) {
-    Bytes *data = _files.Get(kLegend);
+    Bytes *data = _files->Get(kLegend);
     Table t;
     if (!data || !t.Find(*data, kLegendMagic, kLegendSize)) { error = "レジェンドの表が読めません"; return false; }
     for (Yokai &y : _yokais) y.isLegendary = false;
@@ -554,7 +560,7 @@ bool Yw2Randomizer::RandomizeLegendary(std::string &error) {
         for (int r = 0; r < 8; r++) note += " " + YokaiName(RdU32(e + 20 + r * 8));
         _notes.push_back(note);
     }
-    _files.MarkChanged(kLegend);
+    _files->MarkChanged(kLegend);
     return true;
 }
 
@@ -686,7 +692,7 @@ void Yw2Randomizer::RandomizeYokai() {
 }
 
 bool Yw2Randomizer::RandomizeStatic(std::string &error) {
-    Bytes *data = _files.Get(kCommonEnc);
+    Bytes *data = _files->Get(kCommonEnc);
     Table t;
     if (!data || !t.Find(*data, kEncMagic, kEncSize)) { error = "固定妖怪の表が読めません"; return false; }
     std::vector<uint32_t> scout = Ids(true), stat = Ids(false);
@@ -701,22 +707,23 @@ bool Yw2Randomizer::RandomizeStatic(std::string &error) {
         WrU32(e + 8, id);
         WrU32(e + 12, uint32_t(ScaleLevel(level, _opt.staticLevelPct)));
     }
-    _files.MarkChanged(kCommonEnc);
+    _files->MarkChanged(kCommonEnc);
     return true;
 }
 
 // 野生（wild=true）または宝箱（wild=false）: data/res/map/<名前>/<名前>.pck の中の表を書き換える
-bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &) {
+// 書き出した fa の上で、1 マップずつ読んで書き換え、すぐ書き込む（溜めない）
+bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &error) {
     std::vector<uint32_t> scout = Ids(true), poor = Ids(true, true), stat = Ids(false);
     const std::string suffix = wild ? "_enc_0.03a.cfg.bin" : "_tbox.cfg.bin";
     int maps = 0;
-    for (const std::string &name : _files.SubFolders("data/res/map/")) {
+    for (const std::string &name : _files->SubFolders("data/res/map/")) {
         const std::string pckPath = "data/res/map/" + name + "/" + name + ".pck";
-        if (!_files.Has(pckPath)) continue;
+        if (!_files->Has(pckPath)) continue;
         // pck 全体は読まない（大きいので）。中の表と目的のファイルだけ読む
         XpckEntry ent;
-        auto read = [&](size_t off, void *buf, size_t n) { return _files.ReadRange(pckPath, off, buf, n); };
-        if (!XpckFind(read, _files.SizeOf(pckPath), name + suffix, ent)) continue;
+        auto read = [&](size_t off, void *buf, size_t n) { return _files->ReadRange(pckPath, off, buf, n); };
+        if (!XpckFind(read, _files->SizeOf(pckPath), name + suffix, ent)) continue;
         Bytes sub(ent.size);
         if (!read(ent.offset, sub.data(), sub.size())) continue;
         Table t;
@@ -734,14 +741,15 @@ bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &) {
                 } else if (y->isStatic && !stat.empty()) {
                     id = stat[_rng.Next(0, int(stat.size()))];
                 }
-                _files.Patch(pckPath, ent.offset + at + 8, id);
-                _files.Patch(pckPath, ent.offset + at + 12, uint32_t(ScaleLevel(level, _opt.wildLevelPct)));
+                WrU32(sub.data() + at + 8, id);
+                WrU32(sub.data() + at + 12, uint32_t(ScaleLevel(level, _opt.wildLevelPct)));
             } else {
                 uint32_t item = RdU32(sub.data() + at + 8);
                 if (!InTable(yw2::kItems, yw2::kItemsCount, item)) continue;
-                _files.Patch(pckPath, ent.offset + at + 8, RandomItem());
+                WrU32(sub.data() + at + 8, RandomItem());
             }
         }
+        if (!_files->WriteRange(pckPath, ent.offset, sub.data(), sub.size(), error)) return false;
         maps++;
     }
     char buf[96];
@@ -750,28 +758,29 @@ bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &) {
     return true;
 }
 
-bool Yw2Randomizer::RandomizeShop(std::string &) {
+bool Yw2Randomizer::RandomizeShop(std::string &error) {
     // クエストで要るアイテムは変えない（元の exe の GetQuestRequiredItems）
     std::set<uint32_t> keep = {kQuestItem};
-    if (Bytes *q = _files.Get(kQuest)) {
+    if (Bytes *q = _files->Get(kQuest)) {
         const Bytes &d = *q;
         for (size_t i = 12; i + 8 <= d.size(); i += 4)
             if (RdU32(d.data() + i - 12) == 592331920u && RdU32(d.data() + i - 8) == 4294907139u && RdU32(d.data() + i - 4) == 3)
                 keep.insert(RdU32(d.data() + i));
     }
     int shops = 0;
-    for (const std::string &name : _files.FilesIn("data/res/shop/")) {
+    for (const std::string &name : _files->FilesIn("data/res/shop/")) {
         if (name.compare(0, 8, "shop_shp") != 0) continue;
         const std::string path = "data/res/shop/" + name;
-        // ファイル丸ごとは残さず、書き換える位置と値だけを持つ（店が多いのでメモリ節約）
+        // 1 店ずつ読んで書き換え、すぐ書き込む
         Bytes data;
         Table t;
-        if (!_files.Load(path, data) || !t.Find(data, kShopMagic, kShopSize, 12) || t.count == 0) continue;
+        if (!_files->Load(path, data) || !t.Find(data, kShopMagic, kShopSize, 12) || t.count == 0) continue;
         for (int i = 0; i < t.count; i++) {
             const size_t at = t.start + i * kShopSize + 12;
             uint32_t item = RdU32(data.data() + at);
-            if (InTable(yw2::kItems, yw2::kItemsCount, item) && !keep.count(item)) _files.Patch(path, at, RandomItem());
+            if (InTable(yw2::kItems, yw2::kItemsCount, item) && !keep.count(item)) WrU32(data.data() + at, RandomItem());
         }
+        if (!_files->WriteRange(path, 0, data.data(), data.size(), error)) return false;
         shops++;
     }
     char buf[64];
@@ -781,7 +790,7 @@ bool Yw2Randomizer::RandomizeShop(std::string &) {
 }
 
 bool Yw2Randomizer::RandomizeCrank(std::string &error) {
-    Bytes *data = _files.Need(kCapsule, "ガシャの表", error);
+    Bytes *data = _files->Need(kCapsule, "ガシャの表", error);
     if (!data) return false;
     Table t;
     if (!t.Find(*data, kCapsuleMagic, kCapsuleSize)) {
@@ -798,13 +807,13 @@ bool Yw2Randomizer::RandomizeCrank(std::string &error) {
         if (std::find(scout.begin(), scout.end(), id) != scout.end()) WrU32(e + 16, scout[_rng.Next(0, int(scout.size()))]);
         else if (InTable(yw2::kItems, yw2::kItemsCount, id)) WrU32(e + 16, RandomItem());
     }
-    _files.MarkChanged(kCapsule);
+    _files->MarkChanged(kCapsule);
     return true;
 }
 
 // 元の exe の FixStory（日本語版の分岐）
 bool Yw2Randomizer::FixStory(std::string &error) {
-    Bytes *quest = _files.Get(kQuest);
+    Bytes *quest = _files->Get(kQuest);
     if (!quest) { error = "クエストの表が見つかりません"; return false; }
     for (uint32_t oldId : {1027456556u, 307797298u}) {
         Bytes &d = *quest;
@@ -813,24 +822,32 @@ bool Yw2Randomizer::FixStory(std::string &error) {
                 RdU32(d.data() + i - 12) == 592331920u)
                 WrU32(d.data() + i, kJibanyan);
     }
-    _files.MarkChanged(kQuest);
+    _files->MarkChanged(kQuest);
 
-    if (Bytes *t = _files.Get(kTerritory)) {
+    if (Bytes *t = _files->Get(kTerritory)) {
         for (size_t off : {572u, 600u, 628u}) WrU32(*t, off, kJibanyan);
-        _files.MarkChanged(kTerritory);
-    }
-    for (auto [path, off] : {std::pair<const char *, size_t>{"data/res/shop/shop_shpN024.cfg.bin", 148},
-                             std::pair<const char *, size_t>{"data/res/shop/shop_shpN024_0.01n.cfg.bin", 252}}) {
-        if (_files.Has(path) && off + 4 <= _files.SizeOf(path)) _files.Patch(path, off, kQuestItem);   // ショップのランダム化と同じく書き換えで
-    }
-    const char *pck = "data/res/map/t131g00/t131g00.pck";
-    if (_files.Has(pck)) {
-        for (size_t off : {8052u, 8088u, 8124u, 8160u, 9852u, 9888u, 10104u}) _files.Patch(pck, off, kFidgephant);
+        _files->MarkChanged(kTerritory);
     }
     return true;
 }
 
-bool Yw2Randomizer::Run(const std::function<void(const char *)> &step, std::string &error) {
+// 詰み防止のうち、マップ・ショップの分（書き出した fa の上で。ショップのランダム化の後）
+bool Yw2Randomizer::FixStoryInPlace(std::string &error) {
+    const uint8_t questItem[4] = {uint8_t(kQuestItem), uint8_t(kQuestItem >> 8), uint8_t(kQuestItem >> 16), uint8_t(kQuestItem >> 24)};
+    const uint8_t fidge[4] = {uint8_t(kFidgephant), uint8_t(kFidgephant >> 8), uint8_t(kFidgephant >> 16), uint8_t(kFidgephant >> 24)};
+    for (auto [path, off] : {std::pair<const char *, size_t>{"data/res/shop/shop_shpN024.cfg.bin", 148},
+                             std::pair<const char *, size_t>{"data/res/shop/shop_shpN024_0.01n.cfg.bin", 252}}) {
+        if (_files->Has(path) && off + 4 <= _files->SizeOf(path) && !_files->WriteRange(path, off, questItem, 4, error)) return false;
+    }
+    const char *pck = "data/res/map/t131g00/t131g00.pck";
+    if (_files->Has(pck)) {
+        for (size_t off : {8052u, 8088u, 8124u, 8160u, 9852u, 9888u, 10104u})
+            if (!_files->WriteRange(pck, off, fidge, 4, error)) return false;
+    }
+    return true;
+}
+
+bool Yw2Randomizer::RunTables(const std::function<void(const char *)> &step, std::string &error) {
     auto Step = [&](const char *s) { if (step) step(s); };
     Step("妖怪の表を読み込み中");
     if (!LoadYokais(error)) return false;
@@ -841,11 +858,23 @@ bool Yw2Randomizer::Run(const std::function<void(const char *)> &step, std::stri
     RandomizeYokai();
     if (!SaveYokais(error)) return false;
     if (_opt.staticYokai) { Step("固定妖怪"); if (!RandomizeStatic(error)) return false; }
+    if (_opt.crank) { Step("ガシャ"); if (!RandomizeCrank(error)) return false; }
+    if (_opt.avoidBlocked) { Step("ストーリーの修正"); if (!FixStory(error)) return false; }
+    // 2 段目で書き換えるファイルは、書き出しの時にほかと中身を共有させない
+    if (_opt.wild || _opt.treasure || _opt.avoidBlocked)
+        for (const std::string &name : _files->SubFolders("data/res/map/")) _files->MarkInPlace("data/res/map/" + name + "/" + name + ".pck");
+    if (_opt.shop || _opt.avoidBlocked)
+        for (const std::string &name : _files->FilesIn("data/res/shop/")) _files->MarkInPlace("data/res/shop/" + name);
+    return true;
+}
+
+bool Yw2Randomizer::RunInPlace(FileStore &written, const std::function<void(const char *)> &step, std::string &error) {
+    auto Step = [&](const char *s) { if (step) step(s); };
+    _files = &written;
     if (_opt.wild) { Step("野生妖怪"); if (!RandomizeMaps(true, error)) return false; }
     if (_opt.shop) { Step("ショップ"); if (!RandomizeShop(error)) return false; }
     if (_opt.treasure) { Step("宝箱"); if (!RandomizeMaps(false, error)) return false; }
-    if (_opt.crank) { Step("ガシャ"); if (!RandomizeCrank(error)) return false; }
-    if (_opt.avoidBlocked) { Step("ストーリーの修正"); if (!FixStory(error)) return false; }
+    if (_opt.avoidBlocked) { Step("ストーリーの修正（マップ・ショップ）"); if (!FixStoryInPlace(error)) return false; }
     return true;
 }
 

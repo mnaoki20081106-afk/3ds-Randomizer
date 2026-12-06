@@ -41,7 +41,8 @@ struct Arc0Content {
     Source *source = nullptr;          // External（例: 更新データ側の fa）
     uint64_t offset = 0;               // External: source の中の位置（絶対）
     uint32_t size = 0;                 // External
-    const Arc0Patches *patches = nullptr;   // Original / External: 読みながら当てる書き換え（大きいマップの pck 用）
+    const Arc0Patches *patches = nullptr;   // Original / External: 読みながら当てる書き換え
+    bool unique = false;               // ほかのファイルと中身を共有させない（後でその場で書き換えるもの）
 };
 
 class Arc0 {

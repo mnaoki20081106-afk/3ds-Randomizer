@@ -3,6 +3,7 @@
 // Luma の LayeredFS の場所（/luma/titles/<タイトルID>/romfs/yw2_a.fa）へ書き出す。最後に再起動を聞く。
 #include "App.hpp"
 #include <3ds.h>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -185,6 +186,26 @@ private:
 
 FS_Archive g_sdmc = 0;
 
+// 書き出した fa（.tmp）を読み書きする。2 段目でマップ・ショップをその場で書き換える用
+class SdRwFile : public rnd::Source, public rnd::Sink {
+public:
+    explicit SdRwFile(Handle h) : _h(h) { FSFILE_GetSize(h, &_size); }
+    bool Read(uint64_t off, void *buf, size_t n) override {
+        u32 got = 0;
+        return off + n <= _size && R_SUCCEEDED(FSFILE_Read(_h, &got, off, buf, u32(n))) && got == n;
+    }
+    uint64_t Size() override { return _size; }
+    bool Write(const void *, size_t) override { return false; }
+    bool WriteAt(uint64_t off, const void *data, size_t n) override {
+        u32 w = 0;
+        return off + n <= _size && R_SUCCEEDED(FSFILE_Write(_h, &w, off, data, u32(n), 0)) && w == n;
+    }
+
+private:
+    Handle _h;
+    u64 _size = 0;
+};
+
 bool OpenSd() {
     if (g_sdmc) return true;
     return R_SUCCEEDED(FSUSER_OpenArchive(&g_sdmc, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")));
@@ -364,7 +385,7 @@ private:
 
 std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
 
-// 1 つの fa を書き出す（.tmp に書いてから名前を変える。途中で失敗したら .tmp を消す）
+// 1 つの fa を .tmp に書き出す（名前を変えるのは 2 段目が終わってから。途中で失敗したら .tmp を消す）
 bool WriteFa(const rnd::Arc0 &arc, const std::function<rnd::Arc0Content(int)> &content, const char *dir, u8 *buf, size_t cap,
              Progress &prog, std::string &error) {
     SdMakeDirs(dir);
@@ -380,12 +401,19 @@ bool WriteFa(const rnd::Arc0 &arc, const std::function<rnd::Arc0Content(int)> &c
     bool ok = arc.Write(sink, content, [&](uint64_t d, uint64_t t) { prog.Bytes(d, t); }, error) && sink.Flush();
     if (!ok && error.empty()) error = "SD への書き込みに失敗しました（空き容量を確認してください）";
     FSFILE_Close(h);
-    if (ok && R_FAILED(FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), g_sdmc, fsMakePath(PATH_ASCII, path.c_str())))) {
-        error = "名前を変えられません: " + tmp;
-        ok = false;
-    }
     if (!ok) SdDelete(tmp);
     return ok;
+}
+
+// .tmp を本当の名前にする
+bool FinishFa(const char *dir, std::string &error) {
+    const std::string path = Join(dir, kFaName), tmp = path + ".tmp";
+    if (R_FAILED(FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), g_sdmc, fsMakePath(PATH_ASCII, path.c_str())))) {
+        error = "名前を変えられません: " + tmp;
+        SdDelete(tmp);
+        return false;
+    }
+    return true;
 }
 
 std::string SettingsSummary() {
@@ -452,38 +480,80 @@ bool DoGenerate(std::string &error, std::string &report) {
         return false;
     }
 
-    prog.SetPhase("1/3 元の fa を開いています", 10, 30);
-    prog.Step("fa の表を読み込み中");
-    rnd::Arc0 base, update;
-    if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
-    Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
-    if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
-    if (hasUpdate) Trace(Utils::Format("  更新データの fa: %u ファイル", unsigned(update.FileCount())));
+    // 1 段目: 表（妖怪・魂・ガシャなど）をメモリで変えて、fa を書き出す
+    // 2 段目: 書き出した fa を開き直し、マップ・ショップを 1 つずつ読んでその場で書き換える（溜めないのでメモリが増えない）
+    const std::string baseTmp = basePath + ".tmp", updTmp = updPath + ".tmp";
+    auto dropTmp = [&]() { SdDelete(baseTmp); if (hasUpdate) SdDelete(updTmp); };
+    const bool inPlace = g_opt.wild || g_opt.shop || g_opt.treasure || g_opt.avoidBlocked;
+    const int writeEnd = inPlace ? 960 : 1000;
+    rnd::Yw2Randomizer *rp = nullptr;
+    std::unique_ptr<rnd::Yw2Randomizer> r;
+    {
+        prog.SetPhase("1/4 元の fa を開いています", 10, 30);
+        prog.Step("fa の表を読み込み中");
+        rnd::Arc0 base, update;
+        if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
+        Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
+        if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
+        if (hasUpdate) Trace(Utils::Format("  更新データの fa: %u ファイル", unsigned(update.FileCount())));
 
-    prog.SetPhase("2/3 ランダム化", 30, 100);
-    rnd::FileStore store(base, hasUpdate ? &update : nullptr);
-    rnd::Yw2Randomizer r(store, g_opt);
-    if (!r.Run([&](const char *s) { prog.Step(s, 12); }, error)) return false;   // 項目は最大 12 段
+        prog.SetPhase("2/4 ランダム化（妖怪の表など）", 30, 100);
+        rnd::FileStore store(base, hasUpdate ? &update : nullptr);
+        r.reset(new rnd::Yw2Randomizer(store, g_opt));
+        rp = r.get();
+        if (!rp->RunTables([&](const char *s) { prog.Step(s, 8); }, error)) return false;
 
-    const size_t cap = 256 * 1024;
-    if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
-    std::vector<u8> buf(cap);
+        const size_t cap = 256 * 1024;
+        if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
+        std::vector<u8> buf(cap);
 
-    // 書き出しの範囲は、本体と更新データの大きさで分ける
-    const int mid = hasUpdate ? 100 + int(900 * baseSize / (baseSize + updSize)) : 1000;
-    prog.SetPhase(hasUpdate ? "3/3 書き出し (1/2 本体)" : "3/3 書き出し", 100, mid);
-    prog.Step(basePath);
-    if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, kBaseDir, buf.data(), cap, prog, error)) return false;
-    if (hasUpdate) {
-        prog.SetPhase("3/3 書き出し (2/2 更新データ)", mid, 1000);
-        prog.Step(updPath);
-        if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) return false;
-    } else {
-        SdDelete(updPath);   // 前に作った更新データ用が残っていると混ざるので消す
+        // 書き出しの範囲は、本体と更新データの大きさで分ける
+        const int mid = hasUpdate ? 100 + int((writeEnd - 100) * baseSize / (baseSize + updSize)) : writeEnd;
+        prog.SetPhase(hasUpdate ? "3/4 書き出し (1/2 本体)" : "3/4 書き出し", 100, mid);
+        prog.Step(basePath);
+        if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, kBaseDir, buf.data(), cap, prog, error)) return false;
+        if (hasUpdate) {
+            prog.SetPhase("3/4 書き出し (2/2 更新データ)", mid, writeEnd);
+            prog.Step(updPath);
+            if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) {
+                SdDelete(baseTmp);
+                return false;
+            }
+        }
+    }   // ここで 1 段目の表・元の fa の表・書き出し用のバッファを捨てる
+
+    if (inPlace) {
+        prog.SetPhase("4/4 ランダム化（マップ・ショップ）", writeEnd, 1000);
+        prog.Step("書き出した fa を開いています", 5);
+        Handle bh = 0, uh = 0;
+        if (R_FAILED(FSUSER_OpenFile(&bh, g_sdmc, fsMakePath(PATH_ASCII, baseTmp.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0)) ||
+            (hasUpdate && R_FAILED(FSUSER_OpenFile(&uh, g_sdmc, fsMakePath(PATH_ASCII, updTmp.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0)))) {
+            if (bh) FSFILE_Close(bh);
+            dropTmp();
+            error = "書き出した fa を開けません";
+            return false;
+        }
+        bool ok;
+        {
+            SdRwFile bf(bh), uf(uh);
+            rnd::Arc0 wb, wu;
+            ok = wb.Open(bf, error) && (!hasUpdate || wu.Open(uf, error));
+            if (!ok) error = "書き出した fa: " + error;
+            if (ok) {
+                rnd::FileStore ws(wb, hasUpdate ? &wu : nullptr);
+                ws.SetOutputs(&bf, hasUpdate ? &uf : nullptr);
+                ok = rp->RunInPlace(ws, [&](const char *s) { prog.Step(s, 5); }, error);
+            }
+        }
+        FSFILE_Close(bh);
+        if (uh) FSFILE_Close(uh);
+        if (!ok) { dropTmp(); return false; }
     }
+    if (!FinishFa(kBaseDir, error) || (hasUpdate && !FinishFa(kUpdateDir, error))) { dropTmp(); return false; }
+    if (!hasUpdate) SdDelete(updPath);   // 前に作った更新データ用が残っていると混ざるので消す
 
     prog.Finish();
-    SaveText(kLogFile, std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n" + r.Log());
+    SaveText(kLogFile, std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n" + rp->Log());
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
              (hasUpdate ? updPath + "\n" : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
              "ランダム化の内容: " + kLogFile;
