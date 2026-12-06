@@ -35,6 +35,7 @@ struct Arc0Content {
     uint64_t offset = 0;               // External: source の中の位置（絶対）
     uint32_t size = 0;                 // External
     bool unique = false;               // ほかのファイルと中身を共有させない（後でその場で書き換えるもの）
+    bool reserve = false;              // 後で大きくなっても入るよう、場所に余裕を取る（unique も兼ねる）
 };
 
 class Arc0 {
@@ -92,5 +93,30 @@ private:
     bool _crcOk = false;
     Bytes _names;                       // 名前を全部残す時だけ（CRC が合わない fa）
     std::vector<std::pair<int, Bytes>> _keptNames;   // 名前を残したフォルダ: (フォルダ番号, そのフォルダの名前の部分)
+};
+
+// Arc0::Write で書き出した fa（ファイル表が無圧縮）を、表をメモリに持たずに読み書きする。
+// 書き出した fa を Arc0 で開き直すと名前表の展開などでメモリが要るので、ファイル番号で直接さわる
+class OutFa {
+public:
+    // 元の fa と同じ並び（ファイル数・名前の CRC）で、データが途中で切れていないかも確かめる
+    bool Open(Source &src, Sink &sink, const Arc0 &orig, std::string &error);
+    bool Entry(int index, uint32_t &offset, uint32_t &size);
+    // ファイルの一部を書き換える（大きさは変えない）
+    bool WriteFile(int index, uint64_t offset, const void *data, size_t size);
+    // ファイルの中身を丸ごと入れ替える（room バイトまで。大きさも書き換える）
+    bool Replace(int index, const void *data, size_t size, uint64_t room);
+    // それぞれのファイルが使える広さ（次のファイルの位置まで）
+    bool Rooms(const std::vector<int> &indices, std::vector<uint64_t> &rooms);
+    bool ReadFile(int index, uint64_t offset, void *buf, size_t size);
+    // indices のどれかが、ほかのファイルと同じ位置を使っていたら true（その場で書き換えると、ほかも変わってしまう）
+    bool AnyShared(const std::vector<int> &indices, bool &shared);
+
+private:
+    Source *_src = nullptr;
+    Sink *_sink = nullptr;
+    uint32_t _fileOff = 0, _dataOff = 0;
+    size_t _n = 0;
+    uint64_t _dataSize = 0;
 };
 } // namespace rnd

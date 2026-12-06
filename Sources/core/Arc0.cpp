@@ -261,14 +261,19 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
         uint64_t oldSlot = 0; // 元の場所の広さ（次のファイルまで）
         uint64_t newSlot = 0; // 新しい場所の広さ
         uint64_t newOff = 0;  // 新しい位置（データ領域の中）
+        bool reserve = false; // 余裕を取る
+        bool original = false;
     };
     std::vector<Change> changes;
     for (size_t i = 0; i < n; i++) {
         const Arc0Content c = content(int(i));
-        if (c.kind == Arc0Content::Original && !c.unique) continue;
+        if (c.kind == Arc0Content::Original && !c.unique && !c.reserve) continue;
         const Arc0File f = FileAt(int(i));
         const uint32_t ns = c.kind == Arc0Content::Memory ? uint32_t(c.memory->size()) : c.kind == Arc0Content::External ? c.size : f.size;
-        changes.push_back({int(i), f.offset, f.size, ns, false});
+        Change ch{int(i), f.offset, f.size, ns, false};
+        ch.reserve = c.reserve;
+        ch.original = c.kind == Arc0Content::Original;
+        changes.push_back(ch);
     }
     // ほかのファイルと同じ位置を使っているものは末尾に足す。そうでなければ、元の場所の広さ（次のファイルまで）を調べる
     const uint64_t oldDataSize = _src->Size() - _dataOffset;
@@ -281,11 +286,13 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
         }
         ch.oldSlot = next - ch.oldOff;
         // 広がる時は 16 バイト単位で（後ろのファイルの境目の揃い方を変えない）
-        ch.newSlot = ch.newSize <= ch.oldSlot ? ch.oldSlot : ch.oldSlot + ((uint64_t(ch.newSize) - ch.oldSlot + 15) & ~uint64_t(15));
+        const uint64_t want = ch.reserve ? uint64_t(ch.newSize) + ch.newSize / 4 + 16 * 1024 : ch.newSize;
+        ch.newSlot = want <= ch.oldSlot ? ch.oldSlot : ch.oldSlot + ((want - ch.oldSlot + 15) & ~uint64_t(15));
+        if (ch.append) ch.newSlot = (want + 15) & ~uint64_t(15);
     }
     // Original で共有もしていないものは、そのままでよい
     changes.erase(std::remove_if(changes.begin(), changes.end(), [&](const Change &ch) {
-                      return !ch.append && content(ch.index).kind == Arc0Content::Original;
+                      return !ch.append && ch.original && ch.newSlot == ch.oldSlot;
                   }), changes.end());
     std::sort(changes.begin(), changes.end(), [](const Change &a, const Change &b) { return a.oldOff < b.oldOff; });
 
@@ -304,7 +311,7 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     for (Change &ch : changes)
         if (ch.append) {
             ch.newOff = appendAt;
-            appendAt = (appendAt + ch.newSize + 15) & ~uint64_t(15);
+            appendAt += ch.newSlot;
         }
     if (appendAt > 0xFFFFFFFFull) { error = "fa が大きすぎます"; return false; }
     const uint64_t newDataSize = appendAt;
@@ -410,6 +417,115 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
         if (!ch.append) continue;
         if (!zerosOut(ch.newOff - at) || !writeContent(ch)) { error = "書き込みに失敗しました: " + PathOf(ch.index); return false; }
         at = ch.newOff + ch.newSize;
+    }
+    return zerosOut(newDataSize - at);   // 最後のファイルの余裕の分も書いておく（後で大きくなった時に使う）
+}
+
+// ---------------------------------------------------------------------------
+// OutFa
+// ---------------------------------------------------------------------------
+bool OutFa::Open(Source &src, Sink &sink, const Arc0 &orig, std::string &error) {
+    _src = &src;
+    _sink = &sink;
+    _n = orig.FileCount();
+    uint8_t h[0x48];
+    if (!src.Read(0, h, sizeof h) || RdU32(h) != 0x30435241) { error = "fa の形ではありません"; return false; }
+    _fileOff = RdU32(h + 0x0C);
+    _dataOff = RdU32(h + 0x14);
+    const uint64_t total = src.Size();
+    uint8_t t[4];
+    // このプラグインが書いた fa は、ファイル表が無圧縮（先頭 4 バイト = 大きさ << 3）
+    if (_dataOff > total || !src.Read(_fileOff, t, 4) || RdU32(t) != (uint32_t(_n * 16) << 3)) {
+        error = "このプラグインで作った fa ではないか、元の fa と合いません";
+        return false;
+    }
+    _dataSize = total - _dataOff;
+    // 全ファイルの名前の CRC が元と同じで、データが途中で切れていないか
+    uint8_t buf[16 * 256];
+    for (size_t i = 0; i < _n; i += 256) {
+        const size_t k = _n - i < 256 ? _n - i : 256;
+        if (!src.Read(_fileOff + 4 + i * 16, buf, k * 16)) { error = "fa の表を読めません"; return false; }
+        for (size_t j = 0; j < k; j++) {
+            const uint8_t *e = buf + j * 16;
+            if (RdU32(e) != orig.FileAt(int(i + j)).crc32 || uint64_t(RdU32(e + 8)) + RdU32(e + 12) > _dataSize) {
+                error = "前に作った fa が元の fa と合いません（途中で切れているかもしれません）";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool OutFa::Entry(int index, uint32_t &offset, uint32_t &size) {
+    uint8_t e[16];
+    if (index < 0 || size_t(index) >= _n || !_src->Read(_fileOff + 4 + uint64_t(index) * 16, e, 16)) return false;
+    offset = RdU32(e + 8);
+    size = RdU32(e + 12);
+    return true;
+}
+
+bool OutFa::WriteFile(int index, uint64_t offset, const void *data, size_t size) {
+    uint32_t off, sz;
+    return Entry(index, off, sz) && offset + size <= sz && _sink->WriteAt(_dataOff + off + offset, data, size);
+}
+
+bool OutFa::ReadFile(int index, uint64_t offset, void *buf, size_t size) {
+    uint32_t off, sz;
+    return Entry(index, off, sz) && offset + size <= sz && _src->Read(_dataOff + off + offset, buf, size);
+}
+
+bool OutFa::Replace(int index, const void *data, size_t size, uint64_t room) {
+    uint32_t off, sz;
+    if (!Entry(index, off, sz) || size > room) return false;
+    uint8_t e[4];
+    WrU32(e, uint32_t(size));
+    return (size == 0 || _sink->WriteAt(_dataOff + off, data, size)) && _sink->WriteAt(_fileOff + 4 + uint64_t(index) * 16 + 12, e, 4);
+}
+
+bool OutFa::Rooms(const std::vector<int> &indices, std::vector<uint64_t> &rooms) {
+    std::vector<uint32_t> offs(indices.size());
+    rooms.assign(indices.size(), 0);
+    for (size_t k = 0; k < indices.size(); k++) {
+        uint32_t sz;
+        if (!Entry(indices[k], offs[k], sz)) return false;
+        rooms[k] = _dataSize - offs[k];
+    }
+    uint8_t buf[16 * 256];
+    for (size_t i = 0; i < _n; i += 256) {
+        const size_t k = _n - i < 256 ? _n - i : 256;
+        if (!_src->Read(_fileOff + 4 + i * 16, buf, k * 16)) return false;
+        for (size_t j = 0; j < k; j++) {
+            const uint32_t off = RdU32(buf + j * 16 + 8);
+            for (size_t q = 0; q < indices.size(); q++) {
+                if (int(i + j) == indices[q]) continue;
+                if (off == offs[q] && RdU32(buf + j * 16 + 12) != 0) return false;   // ほかと共有している（このプラグインの fa では無いはず）
+                if (off > offs[q] && off - offs[q] < rooms[q]) rooms[q] = off - offs[q];
+            }
+        }
+    }
+    return true;
+}
+
+bool OutFa::AnyShared(const std::vector<int> &indices, bool &shared) {
+    shared = false;
+    std::vector<std::pair<uint32_t, int>> offs;   // (位置, ファイル番号)
+    for (int i : indices) {
+        uint32_t off, sz;
+        if (!Entry(i, off, sz)) return false;
+        offs.push_back({off, i});
+    }
+    std::sort(offs.begin(), offs.end());
+    uint8_t buf[16 * 256];
+    for (size_t i = 0; i < _n && !shared; i += 256) {
+        const size_t k = _n - i < 256 ? _n - i : 256;
+        if (!_src->Read(_fileOff + 4 + i * 16, buf, k * 16)) return false;
+        for (size_t j = 0; j < k; j++) {
+            const uint32_t off = RdU32(buf + j * 16 + 8);
+            if (RdU32(buf + j * 16 + 12) == 0) continue;   // 大きさ 0 は重なっても困らない
+            auto it = std::lower_bound(offs.begin(), offs.end(), std::pair<uint32_t, int>{off, -1});
+            for (; it != offs.end() && it->first == off; ++it)
+                if (it->second != int(i + j)) { shared = true; break; }
+        }
     }
     return true;
 }

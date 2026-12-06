@@ -101,12 +101,21 @@ public:
 
     // 後でその場で書き換えるファイル。書き出しの時、ほかのファイルと中身を共有させない
     void MarkInPlace(const std::string &path);
+    // 表のファイル（大きさが変わりうる）。書き出しの時に余裕を取り、差分の時は丸ごと入れ替える
+    void MarkTable(const std::string &path);
     // 書き出し用: その fa の index 番目のファイルの中身
     Arc0Content ContentForBase(int index);
     Arc0Content ContentForUpdate(int index);
 
-    // 書き出した fa の上で使う時: 書き込み先（本体用・更新データ用）
-    void SetOutputs(Sink *baseOut, Sink *updateOut) { _baseOut = baseOut; _updateOut = updateOut; }
+    // 2 段目: 読むのは元の fa のまま、書き込みは書き出した fa（本体用・更新データ用）へ
+    void SetOutputs(OutFa *baseOut, OutFa *updateOut) { _baseOut = baseOut; _updateOut = updateOut; }
+    // 1 段目で変えた中身を捨てる（書き出した後）
+    void DropCache() { _cache.clear(); _changed.clear(); _baseEntries.clear(); _updateEntries.clear(); _prepared = false; }
+    // 差分: 前に作った fa の表のファイルを、今回の中身（変えていなければ元の中身）に入れ替える。
+    // 入りきらなければ noRoom = true で false
+    bool ReplaceTables(OutFa &out, bool &noRoom, std::string &error);
+    // 差分の前に: その場で書き換えるファイルが、前の fa でほかと中身を共有していないか（古い版で作った fa だとありうる）
+    bool CheckUnshared(OutFa &out, std::string &error);
     // ファイルの一部をその場で書き換える（両方の fa にあれば両方）。大きさは変わらない
     bool WriteRange(const std::string &path, size_t offset, const void *data, size_t size, std::string &error);
 
@@ -114,10 +123,11 @@ private:
     static std::string Key(const std::string &path);
     Arc0 &_base;
     Arc0 *_update;
-    Sink *_baseOut = nullptr, *_updateOut = nullptr;
+    OutFa *_baseOut = nullptr, *_updateOut = nullptr;
+    std::set<std::string> _tables;
     std::map<std::string, Bytes> _cache;
     std::set<std::string> _changed;
-    std::set<int> _inPlaceBase, _inPlaceUpdate;
+    std::set<int> _inPlaceBase, _inPlaceUpdate, _tableBase, _tableUpdate;
     void PrepareWrite();
     bool _prepared = false;
     std::map<int, const Bytes *> _baseEntries, _updateEntries;   // 変えたファイルだけ（ファイル番号 → 中身）
@@ -129,7 +139,8 @@ public:
     // 1 段目: 表のランダム化（この後 files の fa を書き出す）。step(名前) は進み具合の表示用
     bool RunTables(const std::function<void(const char *)> &step, std::string &error);
     // 2 段目: 書き出した fa の FileStore（SetOutputs 済み）に替えて、マップ・ショップをその場で書き換える
-    bool RunInPlace(FileStore &written, const std::function<void(const char *)> &step, std::string &error);
+    // restore: 差分のとき。今回変えない項目も元の中身を書き戻す（前回の結果を残さない）
+    bool RunInPlace(FileStore &files, bool restore, const std::function<void(const char *)> &step, std::string &error);
     // ランダム化のログ（random_log.txt）
     std::string Log() const;
 
@@ -143,11 +154,11 @@ private:
     bool RandomizeLegendary(std::string &error);
     void RandomizeYokai();
     bool RandomizeStatic(std::string &error);
-    bool RandomizeMaps(bool wild, std::string &error);   // wild=false で宝箱
-    bool RandomizeShop(std::string &error);
+    bool RandomizeMaps(bool wild, bool randomize, std::string &error);   // wild=false で宝箱。randomize=false は元に戻すだけ
+    bool RandomizeShop(bool randomize, std::string &error);
     bool RandomizeCrank(std::string &error);
     bool FixStory(std::string &error);
-    bool FixStoryInPlace(std::string &error);
+    bool FixStoryInPlace(bool apply, std::string &error);
     Yokai *FindYokai(uint32_t paramId);
     std::vector<uint32_t> Ids(bool scoutable, bool rankE = false) const;
     uint32_t RandomItem();

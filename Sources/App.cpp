@@ -416,7 +416,6 @@ bool FinishFa(const char *dir, std::string &error) {
     const std::string path = Join(dir, kFaName), tmp = path + ".tmp";
     if (R_FAILED(FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), g_sdmc, fsMakePath(PATH_ASCII, path.c_str())))) {
         error = "名前を変えられません: " + tmp;
-        SdDelete(tmp);
         return false;
     }
     return true;
@@ -439,7 +438,7 @@ void SaveText(const char *path, const std::string &text) {
 // 生成の本体。fsInit 済み・SD を開いた状態で呼ぶ
 bool DoGenerate(std::string &error, std::string &report) {
     Progress prog;
-    prog.SetPhase("1/3 元の fa を開いています", 0, 10);
+    prog.SetPhase("1/4 元の fa を開いています", 0, 10);
     prog.Step("ゲームの RomFS");
 
     Handle baseH = 0, updH = 0;
@@ -478,88 +477,121 @@ bool DoGenerate(std::string &error, std::string &report) {
         }
     }
 
-    // 空き容量（古い出力は消してから書くので、その分は空くものとして数える）
-    const u64 need = baseSize + (hasUpdate ? updSize : 0) + (16u << 20);
-    const u64 freeB = SdFreeBytes() + u64(oldBase > 0 ? oldBase : 0) + u64(oldUpd > 0 ? oldUpd : 0);
-    if (freeB < need) {
-        error = Utils::Format("SD の空きが足りません\n必要: 約 %llu MB / 空き: 約 %llu MB", need >> 20, freeB >> 20);
-        return false;
+    // 作業用の fa（SD の yw2_a.fa）。前回作ったもの（または途中で止まった .tmp）があれば、それに差分だけ書く。
+    // 元の中身はいつも RomFS から読む。作業中は .tmp の名前にしておき、最後まで通ったら本当の名前に戻す
+    const std::string baseTmp = basePath + ".tmp", updTmp = updPath + ".tmp";
+    const s64 oldTmp = SdFileSize(baseTmp);
+    bool reuse = false;
+    if (!hasUpdate) {
+        if (oldBase > 0) {
+            SdDelete(baseTmp);
+            reuse = R_SUCCEEDED(FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, basePath.c_str()), g_sdmc, fsMakePath(PATH_ASCII, baseTmp.c_str())));
+        } else if (oldTmp > 0) {
+            reuse = true;
+        }
     }
 
-    // 1 段目: 表（妖怪・魂・ガシャなど）をメモリで変えて、fa を書き出す
-    // 2 段目: 書き出した fa を開き直し、マップ・ショップを 1 つずつ読んでその場で書き換える（溜めないのでメモリが増えない）
-    const std::string baseTmp = basePath + ".tmp", updTmp = updPath + ".tmp";
-    auto dropTmp = [&]() { SdDelete(baseTmp); if (hasUpdate) SdDelete(updTmp); };
-    const bool inPlace = g_opt.wild || g_opt.shop || g_opt.treasure || g_opt.avoidBlocked;
-    const int writeEnd = inPlace ? 960 : 1000;
-    rnd::Yw2Randomizer *rp = nullptr;
-    std::unique_ptr<rnd::Yw2Randomizer> r;
-    {
-        prog.SetPhase("1/4 元の fa を開いています", 10, 30);
-        prog.Step("fa の表を読み込み中");
-        rnd::Arc0 base, update;
-        if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
-        Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
-        if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
-        if (hasUpdate) Trace(Utils::Format("  更新データの fa: %u ファイル", unsigned(update.FileCount())));
+    prog.SetPhase("1/4 元の fa を開いています", 10, 30);
+    prog.Step("fa の表を読み込み中");
+    rnd::Arc0 base, update;
+    if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
+    Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
+    if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
+    if (hasUpdate) Trace(Utils::Format("  更新データの fa: %u ファイル", unsigned(update.FileCount())));
 
-        prog.SetPhase("2/4 ランダム化（妖怪の表など）", 30, 100);
-        rnd::FileStore store(base, hasUpdate ? &update : nullptr);
-        r.reset(new rnd::Yw2Randomizer(store, g_opt));
-        rp = r.get();
-        if (!rp->RunTables([&](const char *s) { prog.Step(s, 8); }, error)) return false;
+    prog.SetPhase("2/4 ランダム化（妖怪の表など）", 30, 100);
+    rnd::FileStore store(base, hasUpdate ? &update : nullptr);
+    rnd::Yw2Randomizer r(store, g_opt);
+    if (!r.RunTables([&](const char *s) { prog.Step(s, 8); }, error)) return false;
 
+    auto openRw = [&](const std::string &path, Handle &h) {
+        return R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0));
+    };
+    Handle bh = 0, uh = 0;
+    struct RwCloser {
+        Handle &a, &b;
+        ~RwCloser() { if (a) FSFILE_Close(a); if (b) FSFILE_Close(b); }
+    } rwCloser{bh, uh};
+    std::unique_ptr<SdRwFile> bf, uf;
+    rnd::OutFa ob, ou;
+
+    // 差分: 前回の fa の表のファイルを入れ替える（大きいデータは書かない）
+    bool diff = false;
+    if (reuse) {
+        prog.SetPhase("3/4 前回の fa に書き込み", 100, 500);
+        prog.Step("前回の fa を確かめています");
+        std::string why;
+        if (openRw(baseTmp, bh)) {
+            bf.reset(new SdRwFile(bh));
+            bool noRoom = false;
+            if (ob.Open(*bf, *bf, base, why) && store.CheckUnshared(ob, why)) {
+                prog.Step("妖怪の表などを書き込み中");
+                if (store.ReplaceTables(ob, noRoom, why)) diff = true;
+                else if (!noRoom) { error = why; return false; }   // 書き込みの失敗。.tmp は残す（次回また差分で使う）
+            }
+        } else {
+            why = "開けません";
+        }
+        if (!diff) {
+            Trace("  前回の fa は使わず作り直します: " + why);
+            bf.reset();
+            if (bh) { FSFILE_Close(bh); bh = 0; }
+        }
+    }
+
+    // 初回（または前回の fa が使えない時）: 元の fa を丸ごと書き出す
+    if (!diff) {
+        const u64 need = baseSize + (hasUpdate ? updSize : 0) + (16u << 20);
+        const u64 freeB = SdFreeBytes() + u64(oldBase > 0 ? oldBase : 0) + u64(oldTmp > 0 ? oldTmp : 0) + u64(oldUpd > 0 ? oldUpd : 0);
+        if (freeB < need) {
+            error = Utils::Format("SD の空きが足りません\n必要: 約 %llu MB / 空き: 約 %llu MB", need >> 20, freeB >> 20);
+            return false;
+        }
         const size_t cap = 16 * 1024;   // 表の小さい書き込みをまとめる分だけ（データは Write の 128KB のかたまりで直接書く）
         if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
         std::vector<u8> buf(cap);
-
-        // 書き出しの範囲は、本体と更新データの大きさで分ける
-        const int mid = hasUpdate ? 100 + int((writeEnd - 100) * baseSize / (baseSize + updSize)) : writeEnd;
-        prog.SetPhase(hasUpdate ? "3/4 書き出し (1/2 本体)" : "3/4 書き出し", 100, mid);
+        const int end = 960;
+        const int mid = hasUpdate ? 100 + int((end - 100) * baseSize / (baseSize + updSize)) : end;
+        prog.SetPhase(hasUpdate ? "3/4 書き出し (1/2 本体・初回だけ)" : "3/4 書き出し（初回だけ）", 100, mid);
         prog.Step(basePath);
         if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, kBaseDir, buf.data(), cap, prog, error)) return false;
         if (hasUpdate) {
-            prog.SetPhase("3/4 書き出し (2/2 更新データ)", mid, writeEnd);
+            prog.SetPhase("3/4 書き出し (2/2 更新データ)", mid, end);
             prog.Step(updPath);
             if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) {
                 SdDelete(baseTmp);
                 return false;
             }
         }
-    }   // ここで 1 段目の表・元の fa の表・書き出し用のバッファを捨てる
-
-    if (inPlace) {
-        prog.SetPhase("4/4 ランダム化（マップ・ショップ）", writeEnd, 1000);
-        prog.Step("書き出した fa を開いています", 5);
-        Handle bh = 0, uh = 0;
-        if (R_FAILED(FSUSER_OpenFile(&bh, g_sdmc, fsMakePath(PATH_ASCII, baseTmp.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0)) ||
-            (hasUpdate && R_FAILED(FSUSER_OpenFile(&uh, g_sdmc, fsMakePath(PATH_ASCII, updTmp.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0)))) {
-            if (bh) FSFILE_Close(bh);
-            dropTmp();
-            error = "書き出した fa を開けません";
-            return false;
+        if (!openRw(baseTmp, bh) || (hasUpdate && !openRw(updTmp, uh))) { error = "書き出した fa を開けません"; return false; }
+        bf.reset(new SdRwFile(bh));
+        if (!ob.Open(*bf, *bf, base, error)) { error = "書き出した fa: " + error; return false; }
+        if (hasUpdate) {
+            uf.reset(new SdRwFile(uh));
+            if (!ou.Open(*uf, *uf, update, error)) { error = "書き出した fa（更新データ）: " + error; return false; }
         }
-        bool ok;
-        {
-            SdRwFile bf(bh), uf(uh);
-            rnd::Arc0 wb, wu;
-            ok = wb.Open(bf, error) && (!hasUpdate || wu.Open(uf, error));
-            if (!ok) error = "書き出した fa: " + error;
-            if (ok) {
-                rnd::FileStore ws(wb, hasUpdate ? &wu : nullptr);
-                ws.SetOutputs(&bf, hasUpdate ? &uf : nullptr);
-                ok = rp->RunInPlace(ws, [&](const char *s) { prog.Step(s, 5); }, error);
-            }
-        }
-        FSFILE_Close(bh);
-        if (uh) FSFILE_Close(uh);
-        if (!ok) { dropTmp(); return false; }
     }
-    if (!FinishFa(kBaseDir, error) || (hasUpdate && !FinishFa(kUpdateDir, error))) { dropTmp(); return false; }
+
+    // 2 段目: 元の fa からマップ・ショップを 1 つずつ読み、作業用の fa にその場で書く。
+    // 差分の時は、今回 OFF の項目も元に戻す（前回の結果を残さない）
+    prog.SetPhase("4/4 ランダム化（マップ・ショップ）", diff ? 500 : 960, 1000);
+    store.DropCache();
+    store.SetOutputs(&ob, hasUpdate ? &ou : nullptr);
+    if (!r.RunInPlace(store, diff, [&](const char *s) { prog.Step(s, 5); }, error)) {
+        // 作業用の fa（.tmp）は残す。形は壊れていないので、次回は差分で短くやり直せる
+        error += "\n（作業用の fa は残しました。次の生成は短時間で済みます）";
+        return false;
+    }
+    bf.reset();
+    uf.reset();
+    if (bh) { FSFILE_Close(bh); bh = 0; }
+    if (uh) { FSFILE_Close(uh); uh = 0; }
+    if (!FinishFa(kBaseDir, error) || (hasUpdate && !FinishFa(kUpdateDir, error))) return false;
     if (!hasUpdate) SdDelete(updPath);   // 前に作った更新データ用が残っていると混ざるので消す
+    Trace(diff ? "  前回の fa に差分を書きました" : "  fa を丸ごと書き出しました");
 
     prog.Finish();
-    SaveText(kLogFile, std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n" + rp->Log());
+    SaveText(kLogFile, std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n" + r.Log());
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
              (hasUpdate ? updPath + "\n" : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
              "ランダム化の内容: " + kLogFile;
@@ -664,7 +696,7 @@ int GeneratedSizeMb() {
 
 bool Generate() {
     Opt();
-    if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個 / 数分かかります\n作った後は再起動で遊べます\nよろしいですか？",
+    if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個\n初回は 15 分ほど、2 回目からは短時間で終わります\n作った後は再起動で遊べます\nよろしいですか？",
                                      (unsigned long)g_opt.seed, ChangedCount()), true, true)) {
         ui::UiMessage("生成をやめました");
         ui::RestoreMenuScreens();

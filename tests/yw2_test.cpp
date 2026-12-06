@@ -56,13 +56,13 @@ int main(int, char **argv) {
         CHECK(update.Write(out2, [&](int i) { return store.ContentForUpdate(i); }, nullptr, err));
     }
     {
-        // 2 段目: 書き出した fa を開き直して、マップ・ショップをその場で書き換える
+        // 2 段目: 元の fa から読み、書き出した fa にその場で書く（開き直さない）
         RwFile wb(argv[3]), wu(argv[4]);
-        Arc0 ab, au;
-        CHECK(ab.Open(wb, err) && au.Open(wu, err));
-        FileStore ws(ab, &au);
-        ws.SetOutputs(&wb, &wu);
-        if (!r.RunInPlace(ws, [](const char *s) { std::printf("  - %s\n", s); }, err)) { std::printf("NG in place: %s\n", err.c_str()); return 1; }
+        OutFa ob2, ou2;
+        if (!ob2.Open(wb, wb, base, err) || !ou2.Open(wu, wu, update, err)) { std::printf("NG outfa: %s\n", err.c_str()); return 1; }
+        store.DropCache();
+        store.SetOutputs(&ob2, &ou2);
+        if (!r.RunInPlace(store, false, [](const char *s) { std::printf("  - %s\n", s); }, err)) { std::printf("NG in place: %s\n", err.c_str()); return 1; }
     }
     FileSource os(argv[3]), ous(argv[4]);
     Arc0 ob, ou;
@@ -99,6 +99,59 @@ int main(int, char **argv) {
     CHECK(RdI32(a.data() + 16 + 12 + 12) == 30);
 
     std::printf("%s\n", r.Log().c_str());
+
+    // 差分: 本体だけで「全部 ON で作る」→「設定を変えて差分で作り直す」と、「最初からその設定で作る」が同じ中身になる
+    {
+        auto full = [&](const Options &opt, const char *path) {
+            FileStore st(base, nullptr);
+            Yw2Randomizer rr(st, opt);
+            if (!rr.RunTables(nullptr, err)) return false;
+            {
+                FileSink out(path);
+                if (!base.Write(out, [&](int i) { return st.ContentForBase(i); }, nullptr, err)) return false;
+            }
+            RwFile w(path);
+            OutFa of;
+            if (!of.Open(w, w, base, err)) return false;
+            st.DropCache();
+            st.SetOutputs(&of, nullptr);
+            return rr.RunInPlace(st, false, nullptr, err);
+        };
+        auto diff = [&](const Options &opt, const char *path) {
+            FileStore st(base, nullptr);
+            Yw2Randomizer rr(st, opt);
+            if (!rr.RunTables(nullptr, err)) return false;
+            RwFile w(path);
+            OutFa of;
+            bool noRoom = false;
+            if (!of.Open(w, w, base, err) || !st.CheckUnshared(of, err) || !st.ReplaceTables(of, noRoom, err)) return false;
+            st.DropCache();
+            st.SetOutputs(&of, nullptr);
+            return rr.RunInPlace(st, true, nullptr, err);
+        };
+        Options q = o;
+        q.seed = 777;
+        q.wild = false;           // 前回 ON → 今回 OFF（元に戻る）
+        q.avoidBlocked = false;
+        q.soul = false;
+        const std::string d1 = std::string(argv[3]) + ".diff", f1 = std::string(argv[3]) + ".fresh";
+        if (!full(o, d1.c_str())) { std::printf("NG full: %s\n", err.c_str()); return 1; }
+        if (!diff(q, d1.c_str())) { std::printf("NG diff: %s\n", err.c_str()); return 1; }
+        if (!full(q, f1.c_str())) { std::printf("NG fresh: %s\n", err.c_str()); return 1; }
+        FileSource ds(d1.c_str()), fs(f1.c_str());
+        Arc0 da, fa;
+        CHECK(da.Open(ds, err) && fa.Open(fs, err));
+        for (size_t i = 0; i < base.FileCount(); i++) {
+            Bytes x, y;
+            CHECK(da.ReadFile(int(i), x) && fa.ReadFile(int(i), y));
+            if (x != y) { std::printf("NG diff file %s\n", base.PathOf(int(i)).c_str()); return 1; }
+        }
+        // もう一度、新しい進化で表が大きくなる設定でも入る
+        Options q2 = o;
+        q2.seed = 4242;
+        if (!diff(q2, d1.c_str())) { std::printf("NG diff2: %s\n", err.c_str()); return 1; }
+        std::printf("OK 差分の作り直し\n");
+    }
 
     // ランク準拠: 何回やっても、上のランクの妖怪のほうが（HP の最大と、ほかの 4 つの最大の合計が）高い
     for (uint32_t seed = 1; seed <= 300; seed++) {

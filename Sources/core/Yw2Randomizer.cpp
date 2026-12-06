@@ -182,6 +182,46 @@ void FileStore::MarkInPlace(const std::string &path) {
     if (ui >= 0) _inPlaceUpdate.insert(ui);
 }
 
+void FileStore::MarkTable(const std::string &path) {
+    const std::string key = Key(path);
+    _tables.insert(key);
+    const int bi = _base.Find(key);
+    if (bi >= 0) _tableBase.insert(bi);
+    const int ui = _update ? _update->Find(key) : -1;
+    if (ui >= 0) _tableUpdate.insert(ui);
+}
+
+bool FileStore::CheckUnshared(OutFa &out, std::string &error) {
+    std::vector<int> idx(_inPlaceBase.begin(), _inPlaceBase.end());
+    idx.insert(idx.end(), _tableBase.begin(), _tableBase.end());
+    bool shared = false;
+    if (!out.AnyShared(idx, shared)) { error = "前に作った fa の表を読めません"; return false; }
+    if (shared) { error = "前に作った fa は古い版で作られています"; return false; }
+    return true;
+}
+
+bool FileStore::ReplaceTables(OutFa &out, bool &noRoom, std::string &error) {
+    noRoom = false;
+    std::vector<std::string> keys;
+    std::vector<int> idx;
+    for (const std::string &key : _tables) {
+        const int bi = _base.Find(key);
+        if (bi >= 0) { keys.push_back(key); idx.push_back(bi); }
+    }
+    std::vector<uint64_t> rooms;
+    if (!out.Rooms(idx, rooms)) { noRoom = true; error = "前に作った fa の並びを読めません"; return false; }
+    for (size_t k = 0; k < keys.size(); k++) {
+        Bytes orig;
+        const Bytes *data = nullptr;
+        if (_changed.count(keys[k])) data = &_cache[keys[k]];
+        else if (Load(keys[k], orig)) data = &orig;
+        else { error = "読めません: " + keys[k]; return false; }
+        if (data->size() > rooms[k]) { noRoom = true; error = "前に作った fa に入りきりません: " + keys[k]; return false; }
+        if (!out.Replace(idx[k], data->data(), data->size(), rooms[k])) { error = "SD への書き込みに失敗しました: " + keys[k]; return false; }
+    }
+    return true;
+}
+
 // 変えたファイルを、本体・更新データの fa のファイル番号に結び付ける（最初の 1 回だけ）
 void FileStore::PrepareWrite() {
     if (_prepared) return;
@@ -199,6 +239,7 @@ Arc0Content FileStore::ContentForBase(int index) {
     PrepareWrite();
     Arc0Content c;
     c.unique = _inPlaceBase.count(index) > 0;
+    c.reserve = _tableBase.count(index) > 0;
     auto it = _baseEntries.find(index);
     if (it != _baseEntries.end()) {
         c.kind = Arc0Content::Memory;
@@ -221,6 +262,7 @@ Arc0Content FileStore::ContentForUpdate(int index) {
     PrepareWrite();
     Arc0Content c;
     c.unique = _inPlaceUpdate.count(index) > 0;
+    c.reserve = _tableUpdate.count(index) > 0;
     auto it = _updateEntries.find(index);
     if (it != _updateEntries.end()) {
         c.kind = Arc0Content::Memory;
@@ -232,12 +274,11 @@ Arc0Content FileStore::ContentForUpdate(int index) {
 bool FileStore::WriteRange(const std::string &path, size_t offset, const void *data, size_t size, std::string &error) {
     const std::string key = Key(path);
     _cache.erase(key);   // 覚えている中身は古くなる
-    auto put = [&](Arc0 &arc, Sink *out) {
+    auto put = [&](Arc0 &arc, OutFa *out) {
         const int i = arc.Find(key);
         if (i < 0) return true;
-        const Arc0File f = arc.FileAt(i);
-        if (!out || offset + size > f.size) { error = "書き換える位置がファイルの外です: " + key; return false; }
-        if (!out->WriteAt(arc.DataOffset() + f.offset + offset, data, size)) { error = "SD への書き込みに失敗しました: " + key; return false; }
+        // 大きさは書き出した側で確かめる（本体側には更新データの中身が入っているので、元の本体の大きさとは違うことがある）
+        if (!out || !out->WriteFile(i, offset, data, size)) { error = "SD への書き込みに失敗しました（位置か大きさが合いません）: " + key; return false; }
         return true;
     };
     if (_base.Find(key) < 0) { error = "ファイルが fa にありません: " + key; return false; }
@@ -713,7 +754,7 @@ bool Yw2Randomizer::RandomizeStatic(std::string &error) {
 
 // 野生（wild=true）または宝箱（wild=false）: data/res/map/<名前>/<名前>.pck の中の表を書き換える
 // 書き出した fa の上で、1 マップずつ読んで書き換え、すぐ書き込む（溜めない）
-bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &error) {
+bool Yw2Randomizer::RandomizeMaps(bool wild, bool randomize, std::string &error) {
     std::vector<uint32_t> scout = Ids(true), poor = Ids(true, true), stat = Ids(false);
     const std::string suffix = wild ? "_enc_0.03a.cfg.bin" : "_tbox.cfg.bin";
     int maps = 0;
@@ -728,7 +769,7 @@ bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &error) {
         if (!read(ent.offset, sub.data(), sub.size())) continue;
         Table t;
         if (!t.Find(sub, wild ? kEncMagic : kTboxMagic, wild ? kEncSize : kTboxSize) || t.count == 0) continue;
-        for (int j = 0; j < t.count; j++) {
+        for (int j = 0; randomize && j < t.count; j++) {
             size_t at = t.start + j * (wild ? kEncSize : kTboxSize);
             if (wild) {
                 uint32_t id = RdU32(sub.data() + at + 8);
@@ -758,7 +799,7 @@ bool Yw2Randomizer::RandomizeMaps(bool wild, std::string &error) {
     return true;
 }
 
-bool Yw2Randomizer::RandomizeShop(std::string &error) {
+bool Yw2Randomizer::RandomizeShop(bool randomize, std::string &error) {
     // クエストで要るアイテムは変えない（元の exe の GetQuestRequiredItems）
     std::set<uint32_t> keep = {kQuestItem};
     if (Bytes *q = _files->Get(kQuest)) {
@@ -775,7 +816,7 @@ bool Yw2Randomizer::RandomizeShop(std::string &error) {
         Bytes data;
         Table t;
         if (!_files->Load(path, data) || !t.Find(data, kShopMagic, kShopSize, 12) || t.count == 0) continue;
-        for (int i = 0; i < t.count; i++) {
+        for (int i = 0; randomize && i < t.count; i++) {
             const size_t at = t.start + i * kShopSize + 12;
             uint32_t item = RdU32(data.data() + at);
             if (InTable(yw2::kItems, yw2::kItemsCount, item) && !keep.count(item)) WrU32(data.data() + at, RandomItem());
@@ -832,17 +873,22 @@ bool Yw2Randomizer::FixStory(std::string &error) {
 }
 
 // 詰み防止のうち、マップ・ショップの分（書き出した fa の上で。ショップのランダム化の後）
-bool Yw2Randomizer::FixStoryInPlace(std::string &error) {
+// apply=false（差分で、今回は詰み防止をしない）なら元の中身を書き戻す
+bool Yw2Randomizer::FixStoryInPlace(bool apply, std::string &error) {
     const uint8_t questItem[4] = {uint8_t(kQuestItem), uint8_t(kQuestItem >> 8), uint8_t(kQuestItem >> 16), uint8_t(kQuestItem >> 24)};
     const uint8_t fidge[4] = {uint8_t(kFidgephant), uint8_t(kFidgephant >> 8), uint8_t(kFidgephant >> 16), uint8_t(kFidgephant >> 24)};
     for (auto [path, off] : {std::pair<const char *, size_t>{"data/res/shop/shop_shpN024.cfg.bin", 148},
                              std::pair<const char *, size_t>{"data/res/shop/shop_shpN024_0.01n.cfg.bin", 252}}) {
+        if (!apply) continue;   // ショップは、元に戻す時はショップの処理で丸ごと書き戻している
         if (_files->Has(path) && off + 4 <= _files->SizeOf(path) && !_files->WriteRange(path, off, questItem, 4, error)) return false;
     }
     const char *pck = "data/res/map/t131g00/t131g00.pck";
     if (_files->Has(pck)) {
-        for (size_t off : {8052u, 8088u, 8124u, 8160u, 9852u, 9888u, 10104u})
-            if (!_files->WriteRange(pck, off, fidge, 4, error)) return false;
+        for (size_t off : {8052u, 8088u, 8124u, 8160u, 9852u, 9888u, 10104u}) {
+            uint8_t v[4];
+            if (!apply && !_files->ReadRange(pck, off, v, 4)) { error = "読めません: t131g00.pck"; return false; }
+            if (!_files->WriteRange(pck, off, apply ? fidge : v, 4, error)) return false;
+        }
     }
     return true;
 }
@@ -860,21 +906,24 @@ bool Yw2Randomizer::RunTables(const std::function<void(const char *)> &step, std
     if (_opt.staticYokai) { Step("固定妖怪"); if (!RandomizeStatic(error)) return false; }
     if (_opt.crank) { Step("ガシャ"); if (!RandomizeCrank(error)) return false; }
     if (_opt.avoidBlocked) { Step("ストーリーの修正"); if (!FixStory(error)) return false; }
-    // 2 段目で書き換えるファイルは、書き出しの時にほかと中身を共有させない
-    if (_opt.wild || _opt.treasure || _opt.avoidBlocked)
-        for (const std::string &name : _files->SubFolders("data/res/map/")) _files->MarkInPlace("data/res/map/" + name + "/" + name + ".pck");
-    if (_opt.shop || _opt.avoidBlocked)
-        for (const std::string &name : _files->FilesIn("data/res/shop/")) _files->MarkInPlace("data/res/shop/" + name);
+    // 2 段目で書き換えるファイルは、書き出しの時にほかと中身を共有させない（次の差分で使うので、項目が OFF でも）
+    for (const std::string &name : _files->SubFolders("data/res/map/")) _files->MarkInPlace("data/res/map/" + name + "/" + name + ".pck");
+    for (const std::string &name : _files->FilesIn("data/res/shop/")) _files->MarkInPlace("data/res/shop/" + name);
+    // 表のファイルは余裕を取って書く（次の差分で大きくなっても入るように）
+    for (const char *t : {kCharaParam, kCharaBase, kLegend, kCombine, kSoul, kCommonEnc, kCapsule, kQuest, kTerritory})
+        if (_files->Has(t)) _files->MarkTable(t);
     return true;
 }
 
-bool Yw2Randomizer::RunInPlace(FileStore &written, const std::function<void(const char *)> &step, std::string &error) {
+bool Yw2Randomizer::RunInPlace(FileStore &files, bool restore, const std::function<void(const char *)> &step, std::string &error) {
     auto Step = [&](const char *s) { if (step) step(s); };
-    _files = &written;
-    if (_opt.wild) { Step("野生妖怪"); if (!RandomizeMaps(true, error)) return false; }
-    if (_opt.shop) { Step("ショップ"); if (!RandomizeShop(error)) return false; }
-    if (_opt.treasure) { Step("宝箱"); if (!RandomizeMaps(false, error)) return false; }
-    if (_opt.avoidBlocked) { Step("ストーリーの修正（マップ・ショップ）"); if (!FixStoryInPlace(error)) return false; }
+    _files = &files;
+    // t131g00.pck の詰み防止の位置は、野生の表と重なるかもしれないので、元に戻すのは野生より先
+    if (restore && !_opt.avoidBlocked && !FixStoryInPlace(false, error)) return false;
+    if (_opt.wild || restore) { Step("野生妖怪"); if (!RandomizeMaps(true, _opt.wild, error)) return false; }
+    if (_opt.shop || restore) { Step("ショップ"); if (!RandomizeShop(_opt.shop, error)) return false; }
+    if (_opt.treasure || restore) { Step("宝箱"); if (!RandomizeMaps(false, _opt.treasure, error)) return false; }
+    if (_opt.avoidBlocked) { Step("ストーリーの修正（マップ・ショップ）"); if (!FixStoryInPlace(true, error)) return false; }
     return true;
 }
 
