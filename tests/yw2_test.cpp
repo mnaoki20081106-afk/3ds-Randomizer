@@ -21,7 +21,8 @@ struct FileSink : Sink {
     bool Write(const void *b, size_t n) override { return std::fwrite(b, 1, n, f) == n; }
     bool WriteAt(uint64_t, const void *, size_t) override { return false; }
 };
-// 書き出した fa をその場で書き換える用（読み書き）
+// 書き出した fa をその場で書き換える用（読み書き）。書いた回数を数える（失敗したリストアが何も書いていないかを見る）
+static long gFaWrites = 0;
 struct RwFile : Source, Sink {
     FILE *f;
     explicit RwFile(const char *p) { f = std::fopen(p, "r+b"); }
@@ -29,7 +30,7 @@ struct RwFile : Source, Sink {
     bool Read(uint64_t off, void *b, size_t n) override { return std::fseek(f, long(off), SEEK_SET) == 0 && std::fread(b, 1, n, f) == n; }
     uint64_t Size() override { std::fseek(f, 0, SEEK_END); return std::ftell(f); }
     bool Write(const void *, size_t) override { return false; }
-    bool WriteAt(uint64_t off, const void *b, size_t n) override { return std::fseek(f, long(off), SEEK_SET) == 0 && std::fwrite(b, 1, n, f) == n; }
+    bool WriteAt(uint64_t off, const void *b, size_t n) override { gFaWrites++; return std::fseek(f, long(off), SEEK_SET) == 0 && std::fwrite(b, 1, n, f) == n; }
 };
 #define CHECK(c) do { if (!(c)) { std::printf("NG: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
 
@@ -400,15 +401,15 @@ int main(int, char **argv) {
                 MemSource ss(sav);
                 return RestoreRandomization(st, of, ss, nullptr, noRoom, err);
             };
-            // 失敗するはずの保存ファイル: 失敗して、fa は 1 バイトも変わらない
+            // 失敗するはずの保存ファイル: 失敗して、fa には 1 回も書かない
             auto mustFail = [&](const Bytes &sav, const char *what, Arc0 *upd, bool wantNoRoom = false) {
-                const Bytes faBefore = FileBytes(d1);
+                const long writes = gFaWrites;
                 bool noRoom = false;
                 err.clear();
                 if (doRestore(sav, noRoom, upd)) { std::printf("NG %s: リストアできてしまった\n", what); return false; }
                 if (err.empty()) { std::printf("NG %s: エラーの文が無い\n", what); return false; }
                 if (wantNoRoom && !noRoom) { std::printf("NG %s: noRoom にならない（%s）\n", what, err.c_str()); return false; }
-                if (FileBytes(d1) != faBefore) { std::printf("NG %s: 失敗したのに fa が変わった（%s）\n", what, err.c_str()); return false; }
+                if (gFaWrites != writes) { std::printf("NG %s: 失敗したのに fa に書いた（%s）\n", what, err.c_str()); return false; }
                 return true;
             };
             auto restoreOk = [&](const Bytes &sav, const std::vector<Bytes> &want, const char *what) {
@@ -615,7 +616,7 @@ int main(int, char **argv) {
                 const size_t n = savB.size();
                 size_t tried = 0;
                 for (size_t cut = 0; cut < n; cut++) {
-                    if (!(cut < 300 || n - cut < 300 || cut % 97 == 0)) continue;
+                    if (!(cut < 300 || n - cut < 300 || cut % (n / 800 + 1) == 0)) continue;
                     if (cut == n - 4) continue;   // CRC だけ無いのは古い形として読める（中身は全部ある）
                     Bytes b(savB.begin(), savB.begin() + cut);
                     char what[64]; std::snprintf(what, sizeof what, "%zu バイトで切れた保存", cut);
@@ -623,37 +624,37 @@ int main(int, char **argv) {
                     tried++;
                 }
                 for (size_t pos = 0; pos < n; pos++) {
-                    if (!(pos < 300 || n - pos < 300 || pos % 61 == 0)) continue;
+                    if (!(pos < 300 || n - pos < 300 || pos % (n / 800 + 1) == 0)) continue;
                     Bytes b = savB;
                     b[pos] ^= uint8_t(1u << (pos % 8));
                     char what[64]; std::snprintf(what, sizeof what, "%zu バイト目が違う保存", pos);
                     CHECK(mustFail(b, what, up));
                     tried++;
                 }
-                std::printf("  壊れた保存 %zu 通り: 全部読まず、fa もそのまま\n", tried);
+                std::printf("  壊れた保存 %zu 通り（保存 %zu バイト）: 全部読まず、fa に 1 回も書かない\n", tried, n);
             }
-            // (11) CRC を合わせた 1 バイトの書き換え: 落ちない。読まなかった時は fa がそのまま
+            // (11) CRC を合わせた 1 バイトの書き換え: 落ちない。読まなかった時は fa に 1 回も書かない
+            //      （読んだ時は fa の中身が変わるが、ここでは確かめない。最後に元の保存へ戻して確かめる）
             {
                 const size_t n = savB.size();
                 size_t ok = 0, ng = 0;
-                for (size_t pos = 0; pos + 4 < n; pos += (pos < 400 ? 1 : 173)) {
+                for (size_t pos = 0; pos + 4 < n; pos += (pos < 200 ? 1 : n / 200 + 1)) {
                     for (uint8_t x : {uint8_t(0x01), uint8_t(0x80), uint8_t(0xFF)}) {
                         Bytes b = savB;
                         b[pos] ^= x;
                         const uint32_t c = TestCrc(b.data(), n - 4);
                         for (int k = 0; k < 4; k++) b[n - 4 + k] = uint8_t(c >> (8 * k));
-                        const Bytes faBefore = FileBytes(d1);
+                        const long writes = gFaWrites;
                         bool noRoom = false;
-                        if (doRestore(b, noRoom, up)) {
-                            ok++;
-                            CHECK(restoreOk(savB, snapB, "書き換えの後で戻す"));
-                        } else {
+                        if (doRestore(b, noRoom, up)) ok++;
+                        else {
                             ng++;
-                            if (FileBytes(d1) != faBefore) { std::printf("NG %zu バイト目 ^%02x: 失敗したのに fa が変わった（%s）\n", pos, x, err.c_str()); return 1; }
+                            if (gFaWrites != writes) { std::printf("NG %zu バイト目 ^%02x: 失敗したのに fa に書いた（%s）\n", pos, x, err.c_str()); return 1; }
                         }
                     }
                 }
                 std::printf("  CRC を合わせた書き換え: 読んだ %zu / 読まない %zu\n", ok, ng);
+                CHECK(restoreOk(savB, snapB, "書き換えの後で戻す"));
             }
             CHECK(restoreOk(savA, before, "最初の保存に戻す"));
         }

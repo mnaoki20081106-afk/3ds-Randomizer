@@ -1,4 +1,5 @@
-# テスト用: 真打の表の形だけをまねた小さな本体 fa と更新データ fa を作る
+# テスト用: 真打の表の形をまねた本体 fa（約 100MB）と更新データ fa（約 15MB）を作る
+# 表は小さいが、マップの pck を 120 個（その場で書き換えるファイル、計 40MB ほど）と、埋め草のファイルを足して実機に近い大きさにする
 import struct, sys, zlib, random
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 TT = 4294902017
@@ -87,6 +88,24 @@ base_files = {
     'data/res/text/chara_text_ja.cfg.bin': b'text' * 100,
     'data/big.bin': bytes(range(256)) * 4000,
 }
+# ---- 大きさを実機に近づける ----
+rng = random.Random(20241106)
+def filler(n):
+    # 半分は乱数（縮まない）、半分は繰り返し
+    return rng.randbytes(n) if rng.random() < 0.5 else (bytes(rng.randrange(256) for _ in range(64)) * (n // 64 + 1))[:n]
+maps = ['m%03dd%02d' % (k // 4, k % 4) for k in range(120)]
+def map_pck(m, salt):
+    w = table(1559804644, [u32(0, 0, ids[(k + salt) % 6], 10 + k) + bytes(20) for k in range(rng.randrange(4, 12))], end=3462745847)
+    t = table(2299176638, [u32(0, 0, item, 1 + k, 1, 0, 0) for k in range(rng.randrange(1, 6))])
+    return xpck([('a.bin', filler(rng.randrange(20000, 200000))), (m + '_enc_0.03a.cfg.bin', w), (m + '_tbox.cfg.bin', t),
+                 ('b.bin', filler(rng.randrange(80000, 400000)))])
+for m in maps: base_files['data/res/map/%s/%s.pck' % (m, m)] = map_pck(m, 0)
+total = sum(len(v) for v in base_files.values())
+k = 0
+while total < 100 * 1024 * 1024:
+    n = rng.choice([rng.randrange(1000, 20000), rng.randrange(50000, 500000), rng.randrange(1000000, 3000000)])
+    base_files['data/res/chr/c%03d/f%04d.bin' % (k // 40, k)] = filler(n)
+    total += n; k += 1
 update_files = {
     'data/res/map/t101d01/t101d01.pck': pck,
     'data/res/battle/common_enc_0.03a.cfg.bin': common_enc,
@@ -119,5 +138,10 @@ def arc0(files, path):
     hdr = struct.pack('<IiiiiihhiiiIIIIiiIi', 0x30435241, *offs, len(dent), len(dent), len(fent), 0, 0, 0, 0, 0, 0, len(dent), len(fent), 0, 0)
     open(path, 'wb').write(hdr + body + data)
 
+# 更新データ: マップ 15 個と埋め草の一部を差し替え、新しいファイルも足す
+for m in maps[::8]: update_files['data/res/map/%s/%s.pck' % (m, m)] = map_pck(m, 3)
+chr_paths = sorted(p for p in base_files if p.startswith('data/res/chr/'))
+for p in chr_paths[::10]: update_files[p] = filler(len(base_files[p]) + rng.randrange(-500, 500))
+for i in range(20): update_files['data/res/upd/u%02d.bin' % i] = filler(rng.randrange(1000, 300000))
 arc0(base_files, sys.argv[1])
 arc0(update_files, sys.argv[2])
