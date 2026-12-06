@@ -7,7 +7,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include "Arc0.hpp"
+#include "SaveSlot.hpp"
 #include "Reboot.hpp"
 #include "Ui.hpp"
 
@@ -333,6 +335,13 @@ public:
         Draw(false);
     }
     void Finish() { _overall = 1000; _step = "完了"; Draw(true); }
+    void SetTitle(const std::string &t) { _title = t; }
+    // 保存・リストア: 何個目のファイルか
+    void Files(size_t done, size_t total) {
+        if (total) _overall = _lo + int(u64(_hi - _lo) * done / total);
+        _step = Utils::Format("%u / %u ファイル", unsigned(done), unsigned(total));
+        Draw(false);
+    }
 
 private:
     void Draw(bool force) {
@@ -355,7 +364,7 @@ private:
         for (int pass = 0; pass < 2; pass++) {   // 2 枚の画面の両方に描く
             ui::Canvas top(400, 240);
             top.Clear(ui::pal::Bg);
-            top.Text(16, 14, "3ds-Randomizer  fa を作っています", ui::pal::Title);
+            top.Text(16, 14, _title, ui::pal::Title);
             top.Text(16, 50, _phase, ui::pal::Accent);
             top.Text(16, 74, ui::FitText(_step, 368), ui::pal::Text);
             if (_total) top.Text(16, 106, Utils::Format("%llu / %llu MB", _done >> 20, _total >> 20), ui::pal::Text);
@@ -387,6 +396,7 @@ private:
         }
     }
     u64 _start, _last = 0, _writeStart = 0;
+    std::string _title = "3ds-Randomizer  fa を作っています";
     std::string _phase, _step;
     u64 _done = 0, _total = 0;
     int _lo = 0, _hi = 0, _sub = 0, _overall = 0, _decile = -1;
@@ -853,6 +863,294 @@ void RepairAttributes() {
     }
     fsExit();
     MessageBox("999ダメージバグを直す", msg)();
+}
+
+// ---------------------------------------------------------------------------
+// ランダム化の保存・リストア（スロット 1〜5）
+// 保存: ゲームの元の fa と SD の fa を比べ、違う所だけを /luma/plugins/0004000000155100/saves/slotN.sav に書く。
+//       ランダム化の内容（random_log.txt）も slotN_log.txt に写す
+// リストア: SD の fa に、保存した中身を書き戻す（fa の書き直しはしない）
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int kSlots = 5;
+const std::string kSaveDir = std::string(kPluginDir) + "/saves";
+std::string SlotPath(int i) { return kSaveDir + Utils::Format("/slot%d.sav", i + 1); }
+std::string SlotLogPath(int i) { return kSaveDir + Utils::Format("/slot%d_log.txt", i + 1); }
+std::string LogPath() { return std::string(kPluginDir) + "/" + kLogFile; }
+
+// ゲームの元の fa（RomFS と更新データ）
+struct OriginalFa {
+    Handle baseH = 0, updH = 0;
+    std::unique_ptr<RomfsSource> baseSrc, updSrc;
+    rnd::Arc0 base, update;
+    bool hasUpdate = false;
+    ~OriginalFa() {
+        if (baseH) FSFILE_Close(baseH);
+        if (updH) FSFILE_Close(updH);
+    }
+    bool Open(std::string &error) {
+        u64 bo = 0, bs = 0, uo = 0, us = 0;
+        if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, bo, bs)) { error = "ゲームの RomFS から yw2_a.fa を読めません"; return false; }
+        hasUpdate = R_SUCCEEDED(OpenUpdateRomfs(updH)) && FindFa(updH, uo, us);
+        if (!hasUpdate && updH) { FSFILE_Close(updH); updH = 0; }
+        baseSrc.reset(new RomfsSource(baseH, bo, bs));
+        if (!base.Open(*baseSrc, error)) { error = "本体の fa: " + error; return false; }
+        if (hasUpdate) {
+            updSrc.reset(new RomfsSource(updH, uo, us));
+            if (!update.Open(*updSrc, error)) { error = "更新データの fa: " + error; return false; }
+        }
+        return true;
+    }
+};
+
+// SD のファイルを丸ごと写す（無ければ false）
+bool SdCopy(const std::string &from, const std::string &to) {
+    Handle a = 0, b = 0;
+    if (R_FAILED(FSUSER_OpenFile(&a, g_sdmc, fsMakePath(PATH_ASCII, from.c_str()), FS_OPEN_READ, 0))) return false;
+    SdDelete(to);
+    if (R_FAILED(FSUSER_OpenFile(&b, g_sdmc, fsMakePath(PATH_ASCII, to.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { FSFILE_Close(a); return false; }
+    static u8 buf[16 * 1024];
+    u64 size = 0, pos = 0;
+    FSFILE_GetSize(a, &size);
+    bool ok = true;
+    while (ok && pos < size) {
+        u32 n = u32(size - pos < sizeof buf ? size - pos : sizeof buf), got = 0, w = 0;
+        ok = R_SUCCEEDED(FSFILE_Read(a, &got, pos, buf, n)) && got == n && R_SUCCEEDED(FSFILE_Write(b, &w, pos, buf, n, 0)) && w == n;
+        pos += n;
+    }
+    FSFILE_Close(a);
+    FSFILE_Close(b);
+    if (!ok) SdDelete(to);
+    return ok;
+}
+
+// 保存ファイルの説明から 1 行（"key=value"）
+std::string HeaderValue(const std::string &h, const char *key) {
+    const std::string k = std::string(key) + "=";
+    for (size_t p = 0; p < h.size();) {
+        size_t e = h.find('\n', p);
+        if (e == std::string::npos) e = h.size();
+        if (h.compare(p, k.size(), k) == 0) return h.substr(p + k.size(), e - p - k.size());
+        p = e + 1;
+    }
+    return "";
+}
+
+// random_log.txt の頭からシードを読む（生成した時の設定）。無ければ空
+std::string SeedFromLog() {
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, LogPath().c_str()), FS_OPEN_READ, 0))) return "";
+    char buf[512] = {};
+    u32 got = 0;
+    FSFILE_Read(h, &got, 0, buf, sizeof buf - 1);
+    FSFILE_Close(h);
+    const char *p = std::strstr(buf, "シード: ");
+    if (!p) return "";
+    p += std::strlen("シード: ");
+    std::string s;
+    while (*p >= '0' && *p <= '9') s += *p++;
+    return s;
+}
+
+// スロットの一覧（選ぶ画面に出す文字）
+std::vector<std::string> SlotLabels() {
+    std::vector<std::string> v;
+    for (int i = 0; i < kSlots; i++) {
+        std::string label = Utils::Format("スロット %d: ", i + 1);
+        Handle h;
+        if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, SlotPath(i).c_str()), FS_OPEN_READ, 0))) {
+            v.push_back(label + "（空き）");
+            continue;
+        }
+        SdRwFile f(h);
+        std::string header, error;
+        if (rnd::ReadSaveHeader(f, header, error)) {
+            const std::string seed = HeaderValue(header, "seed");
+            label += HeaderValue(header, "date") + "  シード " + (seed.empty() ? "?" : seed);
+        } else {
+            label += "（読めません）";
+        }
+        FSFILE_Close(h);
+        v.push_back(label);
+    }
+    return v;
+}
+
+int ChooseSlot(const std::string &title) {
+    std::vector<std::string> labels = SlotLabels();
+    Keyboard kb(title, labels);
+    return kb.Open();
+}
+
+// 保存・リストアの前後の共通の準備（生成と同じ: メモリの見張り・途中経過・SD）
+struct SlotSession {
+    SlotSession() {
+        rnd::MemCheck() = [](size_t bytes) { return ui::HeapRoom(bytes + 192 * 1024); };
+        g_traceStart = svcGetSystemTick();
+        g_trace.clear();
+        g_minFree = ui::FreeHeapBytes();
+        ui::ReleaseCanvasBuffers();
+        fsInit();
+        ok = OpenSd();
+    }
+    ~SlotSession() {
+        CloseSd();
+        fsExit();
+        ui::ReleaseCanvasBuffers();
+        ui::RestoreMenuScreens();
+    }
+    bool ok = false;
+};
+
+void ShowFailure(const char *title, const std::string &error) {
+    std::string detail = error + "\n\n途中経過:";
+    for (const std::string &l : g_trace) detail += "\n" + l;
+    std::vector<std::string>().swap(g_trace);
+    MessageBox(title, detail)();
+}
+
+bool DoSaveSlot(int slot, std::string &error) {
+    Progress prog;
+    prog.SetTitle("3ds-Randomizer  ランダム化を保存しています");
+    prog.SetPhase("元の fa を開いています", 0, 50);
+    prog.Step("ゲームの RomFS");
+    const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp";
+    // 次の起動で入れ替える fa があれば、そちらが今の結果
+    const std::string target = (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
+    if (SdFileSize(target) <= 0) { error = "生成した fa がありません"; return false; }
+    OriginalFa orig;
+    if (!orig.Open(error)) return false;
+    rnd::FileStore store(orig.base, orig.hasUpdate ? &orig.update : nullptr);
+    store.MarkTouched();
+
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "SD の fa を開けません"; return false; }
+    struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{h};
+    SdRwFile cur(h);
+    rnd::OutFa of;
+    if (!of.Open(cur, cur, orig.base, error)) { error = "SD の fa: " + error; return false; }
+    if (!store.CheckMerged(of, error)) return false;
+
+    // 説明: 日時・シード・版など
+    const time_t now = time(nullptr);
+    const struct tm *t = gmtime(&now);   // 3DS の時計（本体の設定の時刻）
+    std::string header = Utils::Format("date=%04d-%02d-%02d %02d:%02d\n", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min);
+    header += "seed=" + SeedFromLog() + "\n";
+    header += std::string("version=") + PLUGIN_VERSION + "\n";
+    header += std::string("update=") + (orig.hasUpdate ? "1" : "0") + "\n";
+
+    SdMakeDirs(kSaveDir);
+    const std::string out = SlotPath(slot), outTmp = out + ".tmp";
+    SdDelete(outTmp);
+    Handle oh;
+    if (R_FAILED(FSUSER_OpenFile(&oh, g_sdmc, fsMakePath(PATH_ASCII, outTmp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { error = "保存ファイルを作れません"; return false; }
+    static u8 buf[16 * 1024];
+    bool ok;
+    {
+        SdSink sink(oh, buf, sizeof buf);
+        prog.SetPhase("今の fa と比べています", 50, 1000);
+        ok = rnd::SaveRandomization(store, of, header, sink, [&](size_t d, size_t n) { prog.Files(d, n); }, error) && sink.Flush();
+        if (ok && R_FAILED(FSFILE_SetSize(oh, sink.Written()))) ok = false;
+    }
+    FSFILE_Close(oh);
+    if (!ok) {
+        SdDelete(outTmp);
+        if (error.empty()) error = "SD に書けません（空き容量を確認してください）";
+        return false;
+    }
+    SdDelete(out);
+    if (R_FAILED(RenameSd(outTmp, out))) { error = "保存ファイルの名前を変えられません"; return false; }
+    if (!SdCopy(LogPath(), SlotLogPath(slot))) SdDelete(SlotLogPath(slot));
+    prog.Finish();
+    return true;
+}
+
+bool DoRestoreSlot(int slot, std::string &error) {
+    Progress prog;
+    prog.SetTitle("3ds-Randomizer  保存したランダム化に戻しています");
+    prog.SetPhase("元の fa を開いています", 0, 50);
+    prog.Step("ゲームの RomFS");
+    Handle sh;
+    if (R_FAILED(FSUSER_OpenFile(&sh, g_sdmc, fsMakePath(PATH_ASCII, SlotPath(slot).c_str()), FS_OPEN_READ, 0))) { error = "保存ファイルがありません"; return false; }
+    struct C { Handle h; ~C() { FSFILE_Close(h); } } slotCloser{sh};
+    SdRwFile save(sh);
+    std::string header;
+    if (!rnd::ReadSaveHeader(save, header, error)) return false;
+
+    OriginalFa orig;
+    if (!orig.Open(error)) return false;
+    if (HeaderValue(header, "update") != (orig.hasUpdate ? "1" : "0")) {
+        error = "保存した時と、更新データの有り無しが違います";
+        return false;
+    }
+    rnd::FileStore store(orig.base, orig.hasUpdate ? &orig.update : nullptr);
+    store.MarkTouched();
+
+    // 生成の差分と同じ: 作業中は .tmp の名前にして、最後に戻す（ゲームが使っていれば次の起動で入れ替える）
+    const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp";
+    const bool pendingBefore = SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0;
+    if (!pendingBefore) {
+        if (SdFileSize(path) <= 0) { error = "生成した fa がありません（先に一度生成してください）"; return false; }
+        SdDelete(tmp);
+        if (R_FAILED(RenameSd(path, tmp))) { error = "SD の fa の名前を変えられません"; return false; }
+    }
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0))) {
+        if (!pendingBefore) RenameSd(tmp, path);
+        error = "SD の fa を開けません";
+        return false;
+    }
+    bool ok;
+    {
+        struct C2 { Handle h; ~C2() { FSFILE_Close(h); } } closer{h};
+        SdRwFile cur(h);
+        rnd::OutFa of;
+        ok = of.Open(cur, cur, orig.base, error) && store.CheckUnshared(of, error) && store.CheckMerged(of, error);
+        if (ok) {
+            store.SetOutputs(&of, nullptr);
+            prog.SetPhase("保存した中身を書いています", 50, 1000);
+            bool noRoom = false;
+            ok = rnd::RestoreRandomization(store, of, save, [&](size_t d, size_t n) { prog.Files(d, n); }, noRoom, error);
+            if (!ok && noRoom) error += "\n（今の fa に入りきりません。一度生成し直してから戻してください）";
+        }
+    }
+    bool pending = false;
+    std::string e2;
+    if (!FinishFa(kBaseDir, pending, e2) && ok) { error = e2; ok = false; }
+    if (!ok) return false;
+    // ランダム化の内容も戻す
+    if (!SdCopy(SlotLogPath(slot), LogPath())) SdDelete(LogPath());
+    prog.Finish();
+    return true;
+}
+} // namespace
+
+void SaveSlotEntry() {
+    SlotSession session;
+    if (!session.ok) { MessageBox("SD を開けません")(); return; }
+    const int slot = ChooseSlot("ランダム化を保存\n今の fa のランダム化を、どのスロットに保存しますか？\n（前の中身は上書きされます）");
+    if (slot < 0) return;
+    std::string error;
+    Trace(Utils::Format("保存 スロット %d", slot + 1));
+    if (!DoSaveSlot(slot, error)) { ShowFailure("保存できませんでした", error); return; }
+    std::vector<std::string>().swap(g_trace);
+    MessageBox("ランダム化を保存", Utils::Format("スロット %d に保存しました", slot + 1))();
+}
+
+void RestoreSlotEntry() {
+    SlotSession session;
+    if (!session.ok) { MessageBox("SD を開けません")(); return; }
+    const int slot = ChooseSlot("保存したランダム化に戻す\nどのスロットに戻しますか？");
+    if (slot < 0) return;
+    if (!(MessageBox("保存したランダム化に戻す",
+                     Utils::Format("SD の fa を、スロット %d に保存したランダム化に戻します。\n"
+                                   "今の fa のランダム化は消えます（必要なら先に保存してください）。\n"
+                                   "よろしいですか？", slot + 1), DialogType::DialogYesNo))()) return;
+    std::string error;
+    Trace(Utils::Format("リストア スロット %d", slot + 1));
+    if (!DoRestoreSlot(slot, error)) { ShowFailure("戻せませんでした", error); return; }
+    std::vector<std::string>().swap(g_trace);
+    MessageBox("保存したランダム化に戻す", Utils::Format("スロット %d のランダム化に戻しました\nゲームを起動し直すと反映されます", slot + 1))();
 }
 
 void ApplyPendingFa() {

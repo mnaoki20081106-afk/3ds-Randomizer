@@ -50,6 +50,9 @@ namespace App {
     void ApplyPendingFa();
     // 一時的: 前の版で作った fa の属性ダメージの種類だけ直す（999 ダメージのバグ。ランダム化の中身は変えない）
     void RepairAttributes();
+    // ランダム化の保存・リストア（スロット 1〜5）
+    void SaveSlotEntry();
+    void RestoreSlotEntry();
 
     // メニューの項目
     void OpenScreenEntry(CTRPluginFramework::MenuEntry *entry);

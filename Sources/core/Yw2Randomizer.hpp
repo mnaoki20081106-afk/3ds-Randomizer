@@ -103,6 +103,14 @@ public:
     void MarkInPlace(const std::string &path);
     // 表のファイル（大きさが変わりうる）。書き出しの時に余裕を取り、差分の時は丸ごと入れ替える
     void MarkTable(const std::string &path);
+    // ランダム化が書き換えるファイル全部に、上の 2 つの印を付ける（RunTables と保存・リストアで同じ一覧を使う）
+    void MarkTouched();
+    const std::set<std::string> &Tables() const { return _tables; }
+    const std::vector<std::string> &InPlaceFiles() const { return _inPlaceKeys; }
+    // 本体の fa でのファイル番号（無ければ -1）
+    int BaseIndex(const std::string &path) const { return _base.Find(Key(path)); }
+    // 中身をまるごと置き換えたことにする（差分の書き込みで使う）
+    void SetContent(const std::string &path, Bytes &&data) { _cache[Key(path)] = std::move(data); MarkChanged(path); }
     // 書き出し用: その fa の index 番目のファイルの中身
     Arc0Content ContentForBase(int index);
     Arc0Content ContentForUpdate(int index);
@@ -127,6 +135,7 @@ private:
     Arc0 *_update;
     OutFa *_baseOut = nullptr, *_updateOut = nullptr;
     std::set<std::string> _tables;
+    std::vector<std::string> _inPlaceKeys;
     std::map<std::string, Bytes> _cache;
     std::set<std::string> _changed;
     std::set<int> _inPlaceBase, _inPlaceUpdate, _tableBase, _tableUpdate;

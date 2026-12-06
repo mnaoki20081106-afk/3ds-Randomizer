@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "Arc0.hpp"
 #include "Yw2Randomizer.hpp"
+#include "SaveSlot.hpp"
 
 using namespace rnd;
 struct FileSource : Source {
@@ -232,6 +233,59 @@ int main(int, char **argv) {
             OutFa of;
             std::string e2;
             CHECK(of.Open(w, w, base, e2) && !st.CheckMerged(of, e2));
+        }
+        // 保存 → 別のシードで作り直し → リストア で、保存した時と同じ中身に戻る
+        {
+            auto readAll = [&](const std::string &path, std::vector<Bytes> &v) {
+                FileSource s(path.c_str());
+                Arc0 x;
+                if (!x.Open(s, err)) return false;
+                v.assign(x.FileCount(), Bytes());
+                for (size_t i = 0; i < x.FileCount(); i++) if (!x.ReadFile(int(i), v[i])) return false;
+                return true;
+            };
+            const std::string sv = d1 + ".sav";
+            std::vector<Bytes> before, mid, after;
+            CHECK(readAll(d1, before));
+            {
+                FileStore st(base, up);
+                st.MarkTouched();
+                RwFile w(d1.c_str());
+                OutFa of;
+                CHECK(of.Open(w, w, base, err));
+                FileSink so(sv.c_str());
+                CHECK(SaveRandomization(st, of, "seed=4242\n", so, nullptr, err));
+            }
+            {
+                FileSource ss(sv.c_str());
+                std::string h;
+                CHECK(ReadSaveHeader(ss, h, err) && h == "seed=4242\n");
+                std::printf("  保存ファイル %llu バイト（fa %zu ファイル）\n", (unsigned long long)ss.Size(), before.size());
+            }
+            Options q3 = o;
+            q3.seed = 999;
+            q3.newEvolution = false;
+            CHECK(diff(q3, d1.c_str(), du.c_str()));
+            CHECK(readAll(d1, mid) && mid != before);
+            {
+                FileStore st(base, up);
+                st.MarkTouched();
+                RwFile w(d1.c_str());
+                OutFa of;
+                CHECK(of.Open(w, w, base, err));
+                st.SetOutputs(&of, nullptr);
+                FileSource ss(sv.c_str());
+                bool noRoom = false;
+                if (!RestoreRandomization(st, of, ss, nullptr, noRoom, err)) { std::printf("NG restore: %s\n", err.c_str()); return 1; }
+            }
+            CHECK(readAll(d1, after));
+            for (size_t i = 0; i < before.size(); i++) if (after[i] != before[i]) { std::printf("NG restore file %zu\n", i); return 1; }
+            // 壊れた保存ファイルは読まない
+            {
+                FileSource ss(d1.c_str());
+                std::string h;
+                CHECK(!ReadSaveHeader(ss, h, err));
+            }
         }
         std::printf("OK 差分の作り直し（%s）\n", withUpd ? "更新データあり" : "本体だけ");
     }

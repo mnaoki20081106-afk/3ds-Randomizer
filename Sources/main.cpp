@@ -37,6 +37,12 @@ static void InitMenu(PluginMenu &menu) {
                           "L/R でタブ、↑↓で項目、←→で値、START で生成");
     menu += new MenuEntry("今の設定ですぐ生成", nullptr, App::GenerateEntry,
                           "設定画面を開かずに、前回の設定（settings.txt）で fa を作る");
+    menu += new MenuEntry("ランダム化を保存", nullptr, [](MenuEntry *) { App::SaveSlotEntry(); },
+                          "今の fa のランダム化を、スロット 1〜5 に保存する。\n"
+                          "ゲームの元の fa と比べて、違う所だけを /luma/plugins/0004000000155100/saves/ に書く");
+    menu += new MenuEntry("保存したランダム化に戻す", nullptr, [](MenuEntry *) { App::RestoreSlotEntry(); },
+                          "保存したスロットのランダム化に、SD の fa を戻す（fa の書き直しはしない）。\n"
+                          "ランダム化の内容（random_log.txt）も戻る");
     menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
                           "v0.2.21 までに作った fa で、妖術が 999 ダメージになるバグを直す。\n"
                           "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"

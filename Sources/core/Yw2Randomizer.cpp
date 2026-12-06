@@ -182,6 +182,7 @@ size_t FileStore::SizeOf(const std::string &path) const {
 
 void FileStore::MarkInPlace(const std::string &path) {
     const std::string key = Key(path);
+    if (std::find(_inPlaceKeys.begin(), _inPlaceKeys.end(), key) == _inPlaceKeys.end()) _inPlaceKeys.push_back(key);
     const int bi = _base.Find(key);
     if (bi >= 0) _inPlaceBase.insert(bi);
     const int ui = _update ? _update->Find(key) : -1;
@@ -962,13 +963,17 @@ bool Yw2Randomizer::RunTables(const std::function<void(const char *)> &step, std
     if (_opt.staticYokai) { Step("固定妖怪"); if (!RandomizeStatic(error)) return false; }
     if (_opt.crank) { Step("ガシャ"); if (!RandomizeCrank(error)) return false; }
     if (_opt.avoidBlocked) { Step("ストーリーの修正"); if (!FixStory(error)) return false; }
+    _files->MarkTouched();
+    return true;
+}
+
+void FileStore::MarkTouched() {
     // 2 段目で書き換えるファイルは、書き出しの時にほかと中身を共有させない（次の差分で使うので、項目が OFF でも）
-    for (const std::string &name : _files->SubFolders("data/res/map/")) _files->MarkInPlace("data/res/map/" + name + "/" + name + ".pck");
-    for (const std::string &name : _files->FilesIn("data/res/shop/")) _files->MarkInPlace("data/res/shop/" + name);
+    for (const std::string &name : SubFolders("data/res/map/")) MarkInPlace("data/res/map/" + name + "/" + name + ".pck");
+    for (const std::string &name : FilesIn("data/res/shop/")) MarkInPlace("data/res/shop/" + name);
     // 表のファイルは余裕を取って書く（次の差分で大きくなっても入るように）
     for (const char *t : {kCharaParam, kCharaBase, kLegend, kCombine, kSoul, kCommonEnc, kCapsule, kQuest, kTerritory})
-        if (_files->Has(t)) _files->MarkTable(t);
-    return true;
+        if (Has(t)) MarkTable(t);
 }
 
 bool Yw2Randomizer::RunInPlace(FileStore &files, bool restore, const std::function<void(const char *)> &step, std::string &error) {
