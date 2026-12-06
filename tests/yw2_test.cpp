@@ -100,34 +100,43 @@ int main(int, char **argv) {
 
     std::printf("%s\n", r.Log().c_str());
 
-    // 差分: 本体だけで「全部 ON で作る」→「設定を変えて差分で作り直す」と、「最初からその設定で作る」が同じ中身になる
-    {
-        auto full = [&](const Options &opt, const char *path) {
-            FileStore st(base, nullptr);
+    // 差分: 「全部 ON で作る」→「設定を変えて差分で作り直す」と、「最初からその設定で作る」が同じ中身になる
+    // 本体だけの場合と、更新データありの場合（本体は差分、更新データは毎回丸ごと）の両方
+    for (int withUpd = 0; withUpd < 2; withUpd++) {
+        Arc0 *up = withUpd ? &update : nullptr;
+        auto stage2 = [&](FileStore &st, Yw2Randomizer &rr, const char *path, const char *upath, bool restore) {
+            if (up) {
+                FileSink out(upath);
+                if (!update.Write(out, [&](int i) { return st.ContentForUpdate(i); }, nullptr, err)) return false;
+            }
+            RwFile w(path), wu(upath);
+            OutFa of, ou;
+            if (!of.Open(w, w, base, err) || (up && !ou.Open(wu, wu, update, err))) return false;
+            st.DropCache();
+            st.SetOutputs(&of, up ? &ou : nullptr);
+            return rr.RunInPlace(st, restore, nullptr, err);
+        };
+        auto full = [&](const Options &opt, const char *path, const char *upath) {
+            FileStore st(base, up);
             Yw2Randomizer rr(st, opt);
             if (!rr.RunTables(nullptr, err)) return false;
             {
                 FileSink out(path);
                 if (!base.Write(out, [&](int i) { return st.ContentForBase(i); }, nullptr, err)) return false;
             }
-            RwFile w(path);
-            OutFa of;
-            if (!of.Open(w, w, base, err)) return false;
-            st.DropCache();
-            st.SetOutputs(&of, nullptr);
-            return rr.RunInPlace(st, false, nullptr, err);
+            return stage2(st, rr, path, upath, false);
         };
-        auto diff = [&](const Options &opt, const char *path) {
-            FileStore st(base, nullptr);
+        auto diff = [&](const Options &opt, const char *path, const char *upath) {
+            FileStore st(base, up);
             Yw2Randomizer rr(st, opt);
             if (!rr.RunTables(nullptr, err)) return false;
-            RwFile w(path);
-            OutFa of;
-            bool noRoom = false;
-            if (!of.Open(w, w, base, err) || !st.CheckUnshared(of, err) || !st.ReplaceTables(of, noRoom, err)) return false;
-            st.DropCache();
-            st.SetOutputs(&of, nullptr);
-            return rr.RunInPlace(st, true, nullptr, err);
+            {
+                RwFile w(path);
+                OutFa of;
+                bool noRoom = false;
+                if (!of.Open(w, w, base, err) || !st.CheckUnshared(of, err) || !st.CheckMerged(of, err) || !st.ReplaceTables(of, noRoom, err)) return false;
+            }
+            return stage2(st, rr, path, upath, true);
         };
         Options q = o;
         q.seed = 777;
@@ -135,22 +144,36 @@ int main(int, char **argv) {
         q.avoidBlocked = false;
         q.soul = false;
         const std::string d1 = std::string(argv[3]) + ".diff", f1 = std::string(argv[3]) + ".fresh";
-        if (!full(o, d1.c_str())) { std::printf("NG full: %s\n", err.c_str()); return 1; }
-        if (!diff(q, d1.c_str())) { std::printf("NG diff: %s\n", err.c_str()); return 1; }
-        if (!full(q, f1.c_str())) { std::printf("NG fresh: %s\n", err.c_str()); return 1; }
-        FileSource ds(d1.c_str()), fs(f1.c_str());
-        Arc0 da, fa;
-        CHECK(da.Open(ds, err) && fa.Open(fs, err));
-        for (size_t i = 0; i < base.FileCount(); i++) {
-            Bytes x, y;
-            CHECK(da.ReadFile(int(i), x) && fa.ReadFile(int(i), y));
-            if (x != y) { std::printf("NG diff file %s\n", base.PathOf(int(i)).c_str()); return 1; }
+        const std::string du = std::string(argv[4]) + ".diff", fu = std::string(argv[4]) + ".fresh";
+        if (!full(o, d1.c_str(), du.c_str())) { std::printf("NG full: %s\n", err.c_str()); return 1; }
+        if (!diff(q, d1.c_str(), du.c_str())) { std::printf("NG diff: %s\n", err.c_str()); return 1; }
+        if (!full(q, f1.c_str(), fu.c_str())) { std::printf("NG fresh: %s\n", err.c_str()); return 1; }
+        for (int k = 0; k < 1 + withUpd; k++) {
+            FileSource ds(k ? du.c_str() : d1.c_str()), fs(k ? fu.c_str() : f1.c_str());
+            Arc0 da, fa;
+            CHECK(da.Open(ds, err) && fa.Open(fs, err));
+            CHECK(da.FileCount() == fa.FileCount());
+            for (size_t i = 0; i < da.FileCount(); i++) {
+                Bytes x, y;
+                CHECK(da.ReadFile(int(i), x) && fa.ReadFile(int(i), y));
+                if (x != y) { std::printf("NG diff file (%s) %s\n", k ? "update" : "base", da.PathOf(int(i)).c_str()); return 1; }
+            }
         }
         // もう一度、新しい進化で表が大きくなる設定でも入る
         Options q2 = o;
         q2.seed = 4242;
-        if (!diff(q2, d1.c_str())) { std::printf("NG diff2: %s\n", err.c_str()); return 1; }
-        std::printf("OK 差分の作り直し\n");
+        if (!diff(q2, d1.c_str(), du.c_str())) { std::printf("NG diff2: %s\n", err.c_str()); return 1; }
+        // 更新データありで作った fa を、更新データなしの差分に使うのは OK。逆（なしで作った fa をありで使う）は作り直しになる
+        if (withUpd == 0) {
+            FileStore st(base, &update);
+            Yw2Randomizer rr(st, o);
+            CHECK(rr.RunTables(nullptr, err));   // 表・マップ・ショップは比べない（普通のファイルで見分ける）
+            RwFile w(d1.c_str());
+            OutFa of;
+            std::string e2;
+            CHECK(of.Open(w, w, base, e2) && !st.CheckMerged(of, e2));
+        }
+        std::printf("OK 差分の作り直し（%s）\n", withUpd ? "更新データあり" : "本体だけ");
     }
 
     // ランク準拠: 何回やっても、上のランクの妖怪のほうが（HP の最大と、ほかの 4 つの最大の合計が）高い

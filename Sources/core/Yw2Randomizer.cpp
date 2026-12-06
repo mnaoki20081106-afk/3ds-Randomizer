@@ -200,6 +200,35 @@ bool FileStore::CheckUnshared(OutFa &out, std::string &error) {
     return true;
 }
 
+bool FileStore::CheckMerged(OutFa &out, std::string &error) {
+    // 更新データにもある（表・マップ・ショップ以外の）ファイルを 3 つまで比べる。
+    // 更新データありで作った fa なら、本体側にも更新データの中身が入っている。なしで作った fa なら元の本体の中身
+    int checked = 0;
+    const size_t n = _update ? _update->FileCount() : 0;
+    for (size_t i = 0; i < n && checked < 3; i++) {
+        const int bi = _base.FindSame(*_update, int(i));
+        if (bi < 0 || _inPlaceBase.count(bi) || _tableBase.count(bi)) continue;
+        const Arc0File uf = _update->FileAt(int(i)), bf = _base.FileAt(bi);
+        if (uf.size == bf.size) {
+            uint8_t a[64], b[64];
+            const size_t k = uf.size < 64 ? uf.size : 64;
+            if (!_update->ReadRange(int(i), 0, a, k) || !_base.ReadRange(bi, 0, b, k)) continue;
+            if (std::memcmp(a, b, k) == 0) continue;   // 本体と更新データで同じ中身なら見分けられない
+        }
+        uint32_t off, size;
+        uint8_t c[64], a[64];
+        const size_t k = uf.size < 64 ? uf.size : 64;
+        if (!out.Entry(bi, off, size) || !_update->ReadRange(int(i), 0, a, k) || !out.ReadFile(bi, 0, c, k) || size != uf.size ||
+            std::memcmp(a, c, k) != 0) {
+            error = "前に作った fa は更新データなしで作られています";
+            return false;
+        }
+        checked++;
+    }
+    // 更新データなしの時: 前の fa に更新データの中身が入っていても困らない（ゲームは本体分しか読まない）ので見ない
+    return true;
+}
+
 bool FileStore::ReplaceTables(OutFa &out, bool &noRoom, std::string &error) {
     noRoom = false;
     std::vector<std::string> keys;

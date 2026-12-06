@@ -293,7 +293,7 @@ Result OpenOwnRomfs(Handle &fh) {
 
 Result OpenTitleRomfs(Handle &fh, u64 titleId, FS_MediaType media) {
     u32 archPath[4] = {u32(titleId), u32(titleId >> 32), u32(media), 0};
-    static const u32 filePath[5] = {0, 0, 2, 0, 0};
+    static const u32 filePath[5] = {0, 0, 0, 0, 0};   // RomFS（libctru の romfsMountFromTitle と同じ。2 にすると ExeFS になり開けない）
     FS_Path archArg = {PATH_BINARY, sizeof(archPath), archPath};
     FS_Path fileArg = {PATH_BINARY, sizeof(filePath), filePath};
     return FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archArg, fileArg, FS_OPEN_READ, 0);
@@ -449,8 +449,22 @@ bool DoGenerate(std::string &error, std::string &report) {
         error = "ゲームの RomFS から yw2_a.fa を読めません";
         return false;
     }
-    bool hasUpdate = R_SUCCEEDED(OpenTitleRomfs(updH, kUpdateTitle, MEDIATYPE_SD)) && FindFa(updH, updOff, updSize);
+    // 更新データ（Ver1.1 以降）の fa。ゲームは同じファイルなら更新データ側を読むので、これが読めないとランダム化が効かない
+    const Result updRc = OpenTitleRomfs(updH, kUpdateTitle, MEDIATYPE_SD);
+    bool hasUpdate = R_SUCCEEDED(updRc) && FindFa(updH, updOff, updSize);
     if (!hasUpdate && updH) { FSFILE_Close(updH); updH = 0; }
+    Trace(hasUpdate ? Utils::Format("  更新データの fa: %llu MB", updSize >> 20)
+                    : Utils::Format("  更新データの fa: なし (0x%08lX)", (unsigned long)updRc));
+    if (!hasUpdate) {
+        const std::string q = R_SUCCEEDED(updRc)
+            ? std::string("更新データに yw2_a.fa がありません\n本体分だけで作りますか？")
+            : Utils::Format("更新データを読めません (0x%08lX)\n更新データを入れている場合、本体分だけでは\nランダム化が効きません。本体分だけで作りますか？", (unsigned long)updRc);
+        if (!ui::UiMessage(q, true, false)) {
+            if (baseH) FSFILE_Close(baseH);
+            error = "更新データの fa が読めないのでやめました";
+            return false;
+        }
+    }
 
     struct Closer {
         Handle &a, &b;
@@ -483,7 +497,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     const std::string baseTmp = basePath + ".tmp", updTmp = updPath + ".tmp";
     const s64 oldTmp = SdFileSize(baseTmp);
     bool reuse = false;
-    if (!hasUpdate) {
+    {
         if (oldBase > 0) {
             SdDelete(baseTmp);
             reuse = R_SUCCEEDED(FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, basePath.c_str()), g_sdmc, fsMakePath(PATH_ASCII, baseTmp.c_str())));
@@ -525,7 +539,7 @@ bool DoGenerate(std::string &error, std::string &report) {
         if (openRw(baseTmp, bh)) {
             bf.reset(new SdRwFile(bh));
             bool noRoom = false;
-            if (ob.Open(*bf, *bf, base, why) && store.CheckUnshared(ob, why)) {
+            if (ob.Open(*bf, *bf, base, why) && store.CheckUnshared(ob, why) && store.CheckMerged(ob, why)) {
                 prog.Step("妖怪の表などを書き込み中");
                 if (store.ReplaceTables(ob, noRoom, why)) diff = true;
                 else if (!noRoom) { error = why; return false; }   // 書き込みの失敗。.tmp は残す（次回また差分で使う）
@@ -538,6 +552,19 @@ bool DoGenerate(std::string &error, std::string &report) {
             bf.reset();
             if (bh) { FSFILE_Close(bh); bh = 0; }
         }
+    }
+    // 差分の時も、更新データの fa は小さいので毎回丸ごと書く
+    if (diff && hasUpdate) {
+        const u64 freeB = SdFreeBytes() + u64(oldUpd > 0 ? oldUpd : 0);
+        if (freeB < updSize + (4u << 20)) { error = "SD の空きが足りません（更新データの fa の分）"; return false; }
+        const size_t cap = 16 * 1024;
+        std::vector<u8> buf(cap);
+        prog.SetPhase("3/4 書き出し（更新データ）", 500, 960);
+        prog.Step(updPath);
+        if (!WriteFa(update, [&](int i) { return store.ContentForUpdate(i); }, kUpdateDir, buf.data(), cap, prog, error)) return false;
+        if (!openRw(updTmp, uh)) { error = "書き出した fa（更新データ）を開けません"; return false; }
+        uf.reset(new SdRwFile(uh));
+        if (!ou.Open(*uf, *uf, update, error)) { error = "書き出した fa（更新データ）: " + error; return false; }
     }
 
     // 初回（または前回の fa が使えない時）: 元の fa を丸ごと書き出す
@@ -575,7 +602,7 @@ bool DoGenerate(std::string &error, std::string &report) {
 
     // 2 段目: 元の fa からマップ・ショップを 1 つずつ読み、作業用の fa にその場で書く。
     // 差分の時は、今回 OFF の項目も元に戻す（前回の結果を残さない）
-    prog.SetPhase("4/4 ランダム化（マップ・ショップ）", diff ? 500 : 960, 1000);
+    prog.SetPhase("4/4 ランダム化（マップ・ショップ）", diff && !hasUpdate ? 500 : 960, 1000);
     store.DropCache();
     store.SetOutputs(&ob, hasUpdate ? &ou : nullptr);
     if (!r.RunInPlace(store, diff, [&](const char *s) { prog.Step(s, 5); }, error)) {

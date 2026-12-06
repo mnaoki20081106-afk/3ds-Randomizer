@@ -116,6 +116,8 @@ public:
     bool ReplaceTables(OutFa &out, bool &noRoom, std::string &error);
     // 差分の前に: その場で書き換えるファイルが、前の fa でほかと中身を共有していないか（古い版で作った fa だとありうる）
     bool CheckUnshared(OutFa &out, std::string &error);
+    // 差分の前に: 前の本体の fa が、更新データの中身を入れて作られたか（更新データの有り無しが前回と同じか）
+    bool CheckMerged(OutFa &out, std::string &error);
     // ファイルの一部をその場で書き換える（両方の fa にあれば両方）。大きさは変わらない
     bool WriteRange(const std::string &path, size_t offset, const void *data, size_t size, std::string &error);
 

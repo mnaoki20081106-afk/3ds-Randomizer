@@ -88,6 +88,7 @@ update_files = {
     'data/res/map/t101d01/t101d01.pck': pck,
     'data/res/battle/common_enc_0.03a.cfg.bin': common_enc,
     'data/res/update_only.bin': b'UPD',
+    'data/res/text/chara_text_ja.cfg.bin': b'TEXT' * 120,   # 更新データで中身が変わった普通のファイル
 }
 
 def arc0(files, path):

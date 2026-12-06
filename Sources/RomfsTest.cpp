@@ -123,7 +123,7 @@ bool FindFa(Handle fh, std::string &log, u64 &faOff, u64 &faSize) {
 // 他のタイトル（本体・更新データ）の RomFS を開く（libctru の romfsMountFromTitle と同じ指定）
 Result OpenTitleRomfs(Handle &fh, u64 titleId, FS_MediaType media) {
     u32 archPath[4] = {static_cast<u32>(titleId), static_cast<u32>(titleId >> 32), static_cast<u32>(media), 0};
-    static const u32 filePath[5] = {0, 0, 2, 0, 0};   // RomFS
+    static const u32 filePath[5] = {0, 0, 0, 0, 0};   // RomFS（libctru の romfsMountFromTitle と同じ。2 にすると ExeFS になり開けない）
     FS_Path archArg = {PATH_BINARY, sizeof(archPath), archPath};
     FS_Path fileArg = {PATH_BINARY, sizeof(filePath), filePath};
     return FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archArg, fileArg, FS_OPEN_READ, 0);
