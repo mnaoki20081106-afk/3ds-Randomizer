@@ -2,6 +2,7 @@
 
 #include <CTRPluginFramework.hpp>
 
+#include "Reboot.hpp"
 #include "RomfsTest.hpp"
 #include "Updater.hpp"
 
@@ -33,6 +34,8 @@ static void InitMenu(PluginMenu &menu) {
     *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
                            "ゲームの RomFS から yw2_a.fa を探して、大きさ・先頭・読み込み速度を表示する。\n"
                            "結果は romfs_test.txt にも保存する");
+    *test += new MenuEntry("再起動テスト", nullptr, Reboot::TestEntry,
+                           "確認ダイアログを出して、はいなら本体をすぐ再起動する（fa を作った後に使う処理）");
     menu += test;
 
     MenuFolder *settings = new MenuFolder("設定");
