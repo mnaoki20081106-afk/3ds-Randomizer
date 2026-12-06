@@ -23,6 +23,8 @@ for i, pid in enumerate(ids):
     e = bytearray(232)
     struct.pack_into('<II', e, 20, pid, 0x1000 + i)
     struct.pack_into('<5i', e, 28, *[10 + i] * 5); struct.pack_into('<5i', e, 48, *[100 + i] * 5)
+    # 項目の頭: CRC・値の数 53・種類（全部 整数 = 01）。最後の 1 バイトは 1 つ分だけ
+    struct.pack_into('<IB', e, 0, 0x12345678, 53); e[5:18] = b'\x55' * 13; e[18] = 0x01
     struct.pack_into('<6I', e, 108, 1, 1, 1, 1, 1, 1)
     struct.pack_into('<I', e, 144, 6636337 if scout[i] else 0)
     struct.pack_into('<ii', e, 152, 100, 100)

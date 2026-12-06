@@ -51,11 +51,17 @@ float AttrToFloat(uint32_t v) {
     std::memcpy(&f, &v, 4);
     return f;
 }
-uint32_t AttrToU32(float f) {
-    if (f == 1.0f) return 1;
-    uint32_t v;
-    std::memcpy(&v, &f, 4);
-    return v;
+
+// cfg.bin の 1 項目: [CRC 4][値の数 1][値の種類 2 ビットずつ（下位から）][4 バイトそろえ][値 4 バイトずつ]。
+// 種類 1 = 整数・2 = 小数。ゲーム（code.bin 0x241cb0 など）は種類を見て読み方を変え、小数で読む欄が「整数」だと
+// 中身のビットを整数として読んで小数に直す。だから小数を書く欄は種類も 2 にしないといけない（元の exe はしていない）
+int FieldTypeBit(const uint8_t *e, size_t entrySize, size_t valueOffset, size_t &byteAt) {
+    const int cnt = e[4];
+    const size_t h = (5 + size_t(cnt + 3) / 4 + 3) & ~size_t(3);
+    if (h + size_t(cnt) * 4 != entrySize || valueOffset < h || (valueOffset - h) % 4) return -1;
+    const size_t idx = (valueOffset - h) / 4;
+    byteAt = 5 + idx / 4;
+    return int(idx % 4) * 2;
 }
 
 // C# の Convert.ToInt32(decimal)（偶数への丸め）
@@ -419,7 +425,28 @@ bool Yw2Randomizer::SaveYokais(std::string &error) {
             WrU32(e + 72, y->attack);
             WrU32(e + 80, y->technique);
             WrU32(e + 88, y->inspirit);
-            for (int a = 0; a < 6; a++) WrU32(e + 108 + a * 4, AttrToU32(y->attr[a]));
+            // 属性ダメージ: 変える時は 6 つとも「小数」の種類にして小数で書く（等倍も 1.0f）。
+            // 種類を「整数」のまま 1.3 などを書くと、ゲームは約 10 億倍と読んで 999 ダメージになる
+            bool changed = false;
+            for (int a = 0; a < 6; a++) changed |= AttrToFloat(RdU32(e + 108 + a * 4)) != y->attr[a];
+            if (changed) {
+                size_t at[6];
+                int sh[6];
+                bool ok = true;
+                for (int a = 0; a < 6; a++) {
+                    sh[a] = FieldTypeBit(e, kParamSize, 108 + a * 4, at[a]);
+                    const int cur = sh[a] < 0 ? -1 : (e[at[a]] >> sh[a]) & 3;
+                    ok &= cur == 1 || cur == 2;
+                }
+                if (ok) {   // 形が想定どおりの時だけ。違えば元のまま（変えない）
+                    for (int a = 0; a < 6; a++) {
+                        e[at[a]] = uint8_t((e[at[a]] & ~(3 << sh[a])) | (2 << sh[a]));
+                        uint32_t v;
+                        std::memcpy(&v, &y->attr[a], 4);
+                        WrU32(e + 108 + a * 4, v);
+                    }
+                }
+            }
             WrU32(e + 132, y->soultimate);
             WrU32(e + 144, y->scoutableId);
             WrU32(e + 148, y->skill);

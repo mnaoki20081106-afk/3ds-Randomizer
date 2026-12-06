@@ -94,6 +94,31 @@ int main(int, char **argv) {
     CHECK(ReadPath(ob, "data/res/character/chara_param_0.03a.cfg.bin", a));
     uint32_t soff = RdU32(a.data() + 4);
     CHECK(soff < a.size() && std::memcmp(a.data() + soff, "PARAM-STRINGS", 13) == 0);
+    // 属性ダメージ: 変えた妖怪は 6 欄とも種類が「小数」(2) で、値は 0.3〜1.7 の小数
+    {
+        long pm = FindU32(a, 4008683570u, 0);
+        CHECK(pm >= 0);
+        int n = RdI32(a.data() + pm + 8), floats = 0;
+        for (int i = 0; i < n; i++) {
+            const uint8_t *e = a.data() + pm + 12 + i * 232;
+            CHECK(e[4] == 53);
+            int t = 0;
+            for (int k = 22; k < 28; k++) t += ((e[5 + k / 4] >> (k % 4 * 2)) & 3) == 2;
+            CHECK(t == 0 || t == 6);
+            if (t == 6) {
+                floats++;
+                for (int k = 0; k < 6; k++) {
+                    float f;
+                    std::memcpy(&f, e + 108 + k * 4, 4);
+                    CHECK(f >= 0.29f && f <= 1.71f);
+                }
+            } else {
+                for (int k = 0; k < 6; k++) CHECK(RdU32(e + 108 + k * 4) == 1);   // 変えていない妖怪は元のまま
+            }
+            CHECK(((e[5 + 2] >> 0) & 3) == 1);   // ほかの欄（8 番目の値）は整数のまま
+        }
+        CHECK(floats > 0);
+    }
     // 固定妖怪のレベル（20 → 30）は本体側・更新データ側の両方
     CHECK(ReadPath(ob, "data/res/battle/common_enc_0.03a.cfg.bin", a) && ReadPath(ou, "data/res/battle/common_enc_0.03a.cfg.bin", b) && a == b);
     CHECK(RdI32(a.data() + 16 + 12 + 12) == 30);
