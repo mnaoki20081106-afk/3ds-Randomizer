@@ -248,9 +248,11 @@ bool Arc0::ReadRange(int index, uint64_t offset, void *buf, size_t size) const {
 bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
                  const std::function<void(uint64_t, uint64_t)> &progress, std::string &error) const {
     const size_t n = FileCount();
-    constexpr size_t kChunk = 128 * 1024;
-    if (!Room(kChunk + 64 * 1024)) {
-        error = "書き出し: メモリが足りません（約 192 KB 必要）";
+    // 写すかたまり。空きがひとかたまりで取れない時（メモリが細切れの時）は小さくする（遅くなるだけ）
+    size_t kChunk = 128 * 1024;
+    while (kChunk > 16 * 1024 && !Room(kChunk + 16 * 1024)) kChunk /= 2;
+    if (!Room(kChunk + 16 * 1024)) {
+        error = "書き出し: メモリが足りません（約 32 KB 必要）";
         return false;
     }
     // 変えるファイル（Original 以外か、共有させないもの）だけを集める

@@ -44,7 +44,7 @@ size_t SampleFree() {
 
 void Trace(const std::string &line) {
     const u32 ms = u32((svcGetSystemTick() - g_traceStart) / (SYSCLOCK_ARM11 / 1000));
-    if (g_trace.size() >= 10) g_trace.erase(g_trace.begin());   // 最後の 10 行だけ
+    if (g_trace.size() >= 20) g_trace.erase(g_trace.begin());   // 最後の 20 行だけ
     g_trace.push_back(Utils::Format("%lu.%01lus 空き%uKB ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000 / 100),
                                     unsigned(SampleFree() >> 10)) + line);
 }
@@ -527,6 +527,7 @@ bool DoGenerate(std::string &error, std::string &report) {
         }
     }
 
+    Trace(Utils::Format("  SD: fa %lld / .tmp %lld バイト → %s", (long long)oldBase, (long long)oldTmp, reuse ? "差分を試す" : "丸ごと書く"));
     prog.SetPhase("1/4 元の fa を開いています", 10, 30);
     prog.Step("fa の表を読み込み中");
     rnd::Arc0 base, update;
@@ -773,7 +774,7 @@ bool Generate() {
     ui::ReleaseCanvasBuffers();
     ui::RestoreMenuScreens();
     if (!ok) {
-        std::string detail = error + Utils::Format("\n\n空きメモリ: 今 %u KB / 生成中の最小 %u KB\n\n途中経過（最後の 10 行）:",
+        std::string detail = error + Utils::Format("\n\n空きメモリ: 今 %u KB / 生成中の最小 %u KB\n\n途中経過（最後の 20 行）:",
                                                    unsigned(ui::FreeHeapBytes() >> 10), unsigned(g_minFree >> 10));
         for (const std::string &l : g_trace) detail += "\n" + l;
         std::vector<std::string>().swap(g_trace);
