@@ -2,6 +2,7 @@
 
 #include <CTRPluginFramework.hpp>
 
+#include "RomfsTest.hpp"
 #include "Updater.hpp"
 
 // PLUGIN_VERSION ("v0.1.0") の数字を最初の画面のバージョン表示に使う
@@ -28,6 +29,12 @@ void OnProcessEvent(Process::Event event) {
 }
 
 static void InitMenu(PluginMenu &menu) {
+    MenuFolder *test = new MenuFolder("テスト");
+    *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
+                           "ゲームの RomFS から yw2_a.fa を探して、大きさ・先頭・読み込み速度を表示する。\n"
+                           "結果は romfs_test.txt にも保存する");
+    menu += test;
+
     MenuFolder *settings = new MenuFolder("設定");
     *settings += new MenuEntry("3gxを更新", nullptr, Updater::Run,
                                std::string("GitHub Releases から最新版を取得して差し替える\n今のバージョン: ") + PLUGIN_VERSION);
