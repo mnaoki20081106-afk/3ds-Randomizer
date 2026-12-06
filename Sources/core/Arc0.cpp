@@ -441,7 +441,8 @@ bool OutFa::Open(Source &src, Sink &sink, const Arc0 &orig, std::string &error) 
     }
     _dataSize = total - _dataOff;
     // 全ファイルの名前の CRC が元と同じで、データが途中で切れていないか
-    uint8_t buf[16 * 256];
+    Bytes tbl(16 * 256);   // スタックに大きな配列を置かない（プラグインのスレッドのスタックは小さい）
+    uint8_t *buf = tbl.data();
     for (size_t i = 0; i < _n; i += 256) {
         const size_t k = _n - i < 256 ? _n - i : 256;
         if (!src.Read(_fileOff + 4 + i * 16, buf, k * 16)) { error = "fa の表を読めません"; return false; }
@@ -490,7 +491,8 @@ bool OutFa::Rooms(const std::vector<int> &indices, std::vector<uint64_t> &rooms)
         if (!Entry(indices[k], offs[k], sz)) return false;
         rooms[k] = _dataSize - offs[k];
     }
-    uint8_t buf[16 * 256];
+    Bytes tbl(16 * 256);   // スタックに大きな配列を置かない（プラグインのスレッドのスタックは小さい）
+    uint8_t *buf = tbl.data();
     for (size_t i = 0; i < _n; i += 256) {
         const size_t k = _n - i < 256 ? _n - i : 256;
         if (!_src->Read(_fileOff + 4 + i * 16, buf, k * 16)) return false;
@@ -515,7 +517,8 @@ bool OutFa::AnyShared(const std::vector<int> &indices, bool &shared) {
         offs.push_back({off, i});
     }
     std::sort(offs.begin(), offs.end());
-    uint8_t buf[16 * 256];
+    Bytes tbl(16 * 256);   // スタックに大きな配列を置かない（プラグインのスレッドのスタックは小さい）
+    uint8_t *buf = tbl.data();
     for (size_t i = 0; i < _n && !shared; i += 256) {
         const size_t k = _n - i < 256 ? _n - i : 256;
         if (!_src->Read(_fileOff + 4 + i * 16, buf, k * 16)) return false;

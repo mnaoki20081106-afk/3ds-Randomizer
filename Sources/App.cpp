@@ -598,7 +598,7 @@ bool DoGenerate(std::string &error, std::string &report) {
         if (File::Open(f, kLogFile, File::RWC | File::TRUNCATE) == File::OPResult::SUCCESS) {
             const std::string head = std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n";
             f.Write(head.data(), head.size());
-            char chunk[4096];   // 小さく分けて書くと遅いので、4KB ずつまとめる
+            static char chunk[4096];   // 小さく分けて書くと遅いので、4KB ずつまとめる（スタックには置かない）
             size_t used = 0;
             r.WriteLog([&](const char *t) {
                 for (size_t n = std::strlen(t); n > 0;) {
