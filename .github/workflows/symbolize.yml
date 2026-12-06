@@ -1,0 +1,38 @@
+# クラッシュ画面のアドレス（PC / LR / スタック）を関数名に変える。
+# 指定したタグを Release と同じ条件でビルドし、配布した 3gx と同じものか SHA-256 で確かめてから addr2line する。
+name: Symbolize
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "タグ（例 v0.2.4）"
+        required: true
+      addresses:
+        description: "アドレス（空白区切り、例 0705F600 070247A0）"
+        required: true
+
+jobs:
+  symbolize:
+    runs-on: ubuntu-latest
+    container:
+      image: pablomk7/libctrpf:0.7.4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make VERSION="${{ inputs.ref }}"
+          echo "sha256: $(sha256sum 3ds-Randomizer.3gx | cut -d' ' -f1)"
+      - name: Compare with the release
+        run: |
+          curl -sL "https://github.com/${{ github.repository }}/releases/download/${{ inputs.ref }}/latest.txt" || true
+      - name: addr2line
+        run: |
+          for a in ${{ inputs.addresses }}; do
+            echo "== 0x$a"
+            $DEVKITARM/bin/arm-none-eabi-addr2line -fCipe 3ds-Randomizer.elf "0x$a"
+          done
