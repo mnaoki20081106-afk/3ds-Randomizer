@@ -1,6 +1,6 @@
 // RomFS 読み込みテスト
-// ゲーム（code.bin）は "rom:/yw2_a.fa" だけを読む。プラグインからも同じ RomFS（ARCHIVE_ROMFS = 自分のプロセスの RomFS）を
-// fs:USER で直接開き、RomFS（レベル3）のファイル表から yw2_a.fa を探して、大きさ・先頭・読み込み速度を調べる。
+// 自分の RomFS（ARCHIVE_ROMFS）と、タイトル ID 指定の本体・更新データの RomFS を fs:USER で直接開き、
+// RomFS（レベル3）のファイル表から yw2_a.fa を探して、大きさ・先頭・読み込み速度を調べる。
 // 結果は画面と romfs_test.txt（3gx と同じ場所）に出す。
 #include "RomfsTest.hpp"
 #include <3ds.h>
@@ -14,6 +14,7 @@ using namespace CTRPluginFramework;
 namespace {
 constexpr const char *kTargetName = "yw2_a.fa";
 constexpr const char *kLayeredFsPath = "/luma/titles/0004000000155100/romfs/yw2_a.fa";
+constexpr const char *kLayeredFsUpdatePath = "/luma/titles/0004000E00155100/romfs/yw2_a.fa";
 constexpr const char *kLogFile = "romfs_test.txt";
 constexpr u32 kSpeedBytes = 8 * 1024 * 1024;   // 速度を測る量
 constexpr u32 kChunk = 256 * 1024;
@@ -68,44 +69,28 @@ void Log(std::string &log, const std::string &line) {
     log += '\n';
 }
 
-// 本体: 結果を log に書いていく
-void Test(std::string &log) {
-    // 1. ARCHIVE_ROMFS を開く
-    u8 zeros[0xC] = {};
-    FS_Path archPath = {PATH_EMPTY, 1, ""};
-    FS_Path filePath = {PATH_BINARY, sizeof(zeros), zeros};
-    Handle fh = 0;
-    Result rc = FSUSER_OpenFileDirectly(&fh, ARCHIVE_ROMFS, archPath, filePath, FS_OPEN_READ, 0);
-    Log(log, Utils::Format("1. RomFS を開く: 0x%08lX %s", (unsigned long)rc, R_SUCCEEDED(rc) ? "OK" : "失敗"));
-    if (R_FAILED(rc)) return;
-
+// 開いた RomFS の中から yw2_a.fa を探す。見つかれば位置と大きさを返す
+bool FindFa(Handle fh, std::string &log, u64 &faOff, u64 &faSize) {
+    Reader r(fh);
     u64 romfsSize = 0;
     FSFILE_GetSize(fh, &romfsSize);
-    Log(log, Utils::Format("   RomFS の大きさ: %llu バイト (%llu MB)", romfsSize, romfsSize >> 20));
-    Reader r(fh);
+    Log(log, Utils::Format("   RomFS の大きさ: %llu MB", romfsSize >> 20));
 
-    // 2. 先頭を見て、レベル3 の位置を決める（IVFC ならその 0x1000 先、そうでなければ先頭がレベル3）
+    // 先頭を見て、レベル3 の位置を決める（IVFC ならその 0x1000 先、そうでなければ先頭がレベル3）
     u8 head[0x10] = {};
-    rc = r.Read(0, head, sizeof head);
-    Log(log, "2. RomFS の先頭: " + Hex(head, sizeof head) + " (" + Ascii(head, sizeof head) + ")");
+    r.Read(0, head, sizeof head);
     u64 lv3 = std::memcmp(head, "IVFC", 4) == 0 ? 0x1000 : 0;
     Lv3Header h{};
-    rc = r.Read(lv3, &h, sizeof h);
+    Result rc = r.Read(lv3, &h, sizeof h);
     if (R_FAILED(rc) || h.headerSize != sizeof(Lv3Header)) {
-        Log(log, Utils::Format("   レベル3 のヘッダーが読めない (rc 0x%08lX, size 0x%lX, 位置 0x%llX)",
-                               (unsigned long)rc, (unsigned long)h.headerSize, lv3));
-        FSFILE_Close(fh);
-        return;
+        Log(log, Utils::Format("   レベル3 のヘッダーが読めない (rc 0x%08lX, 先頭 %s)", (unsigned long)rc, Ascii(head, 4).c_str()));
+        return false;
     }
-    Log(log, Utils::Format("   レベル3 の位置 0x%llX / ファイル表 0x%lX (0x%lX バイト) / データ 0x%lX", lv3,
-                           (unsigned long)h.fileMetaOff, (unsigned long)h.fileMetaSize, (unsigned long)h.fileDataOff));
 
-    // 3. ルートのファイルを順に見て yw2_a.fa を探す
+    // ルートのファイルを順に見て yw2_a.fa を探す
     u32 rootChildFile = 0xFFFFFFFF;
     r.Read(lv3 + h.dirMetaOff + 0xC, &rootChildFile, 4);
-    u64 faOff = 0, faSize = 0;
     bool found = false;
-    std::string names;
     u8 entry[0x20 + 0x200];
     for (u32 off = rootChildFile, n = 0; off != 0xFFFFFFFF && n < 64; n++) {
         if (R_FAILED(r.Read(lv3 + h.fileMetaOff + off, entry, 0x20))) break;
@@ -118,7 +103,7 @@ void Test(std::string &log) {
         if (nameLen > 0x200) nameLen = 0x200;
         r.Read(lv3 + h.fileMetaOff + off + 0x20, entry + 0x20, nameLen);
         std::string name = Utf16Name(entry + 0x20, nameLen);
-        names += Utils::Format("   - %s (%llu MB)\n", name.c_str(), dataSize >> 20);
+        Log(log, Utils::Format("   - %s (%llu バイト)", name.c_str(), dataSize));
         if (name == kTargetName) {
             found = true;
             faOff = lv3 + h.fileDataOff + dataOff;
@@ -126,44 +111,76 @@ void Test(std::string &log) {
         }
         off = sibling;
     }
-    Log(log, "3. ルートのファイル:");
-    log += names;
     if (!found) {
-        Log(log, std::string("   ") + kTargetName + " が見つからない");
-        FSFILE_Close(fh);
-        return;
+        Log(log, std::string("   ") + kTargetName + " が無い");
+        return false;
     }
-    Log(log, Utils::Format("   %s: 位置 0x%llX / 大きさ %llu バイト (%llu MB)", kTargetName, faOff, faSize, faSize >> 20));
+    u8 faHead[4] = {};
+    r.Read(faOff, faHead, sizeof faHead);
+    Log(log, std::string("   fa の先頭: ") + Ascii(faHead, 4) + (std::memcmp(faHead, "ARC0", 4) == 0 ? " (ARC0 OK)" : " (ARC0 ではない)"));
+    return true;
+}
 
-    // 4. fa の先頭（ARC0 のヘッダー）
-    u8 faHead[0x20] = {};
-    rc = r.Read(faOff, faHead, sizeof faHead);
-    Log(log, Utils::Format("4. fa の先頭 (rc 0x%08lX): ", (unsigned long)rc) + Hex(faHead, sizeof faHead));
-    Log(log, "   = " + Ascii(faHead, sizeof faHead) + (std::memcmp(faHead, "ARC0", 4) == 0 ? "  → ARC0 OK" : "  → ARC0 ではない"));
+// 他のタイトル（本体・更新データ）の RomFS を開く（libctru の romfsMountFromTitle と同じ指定）
+Result OpenTitleRomfs(Handle &fh, u64 titleId, FS_MediaType media) {
+    u32 archPath[4] = {static_cast<u32>(titleId), static_cast<u32>(titleId >> 32), static_cast<u32>(media), 0};
+    static const u32 filePath[5] = {0, 0, 2, 0, 0};   // RomFS
+    FS_Path archArg = {PATH_BINARY, sizeof(archPath), archPath};
+    FS_Path fileArg = {PATH_BINARY, sizeof(filePath), filePath};
+    return FSUSER_OpenFileDirectly(&fh, ARCHIVE_SAVEDATA_AND_CONTENT, archArg, fileArg, FS_OPEN_READ, 0);
+}
 
-    // 5. 読み込み速度（fa の先頭から 8MB）
-    u8 *buf = new u8[kChunk];
-    u64 start = svcGetSystemTick();
-    u32 done = 0;
-    for (; done < kSpeedBytes && done < faSize; done += kChunk)
-        if (R_FAILED(r.Read(faOff + done, buf, kChunk))) break;
-    u64 ticks = svcGetSystemTick() - start;
-    delete[] buf;
-    u32 ms = static_cast<u32>(ticks / (SYSCLOCK_ARM11 / 1000));
-    Log(log, Utils::Format("5. 読み込み速度: %lu KB を %lu ms (約 %lu KB/秒)", (unsigned long)(done >> 10), (unsigned long)ms,
-                           (unsigned long)(ms ? (u64)(done >> 10) * 1000 / ms : 0)));
+void TryTitle(std::string &log, const char *label, u64 titleId, FS_MediaType media) {
+    Handle fh = 0;
+    Result rc = OpenTitleRomfs(fh, titleId, media);
+    Log(log, Utils::Format("%s (%016llX): 0x%08lX %s", label, titleId, (unsigned long)rc, R_SUCCEEDED(rc) ? "OK" : "開けない"));
+    if (R_FAILED(rc)) return;
+    u64 off, size;
+    FindFa(fh, log, off, size);
     FSFILE_Close(fh);
+}
 
-    // 6. SD の LayeredFS 用 fa（あれば比べる）
-    File sd;
-    if (File::Open(sd, kLayeredFsPath, File::READ) == File::OPResult::SUCCESS) {
-        u8 sdHead[0x20] = {};
-        sd.Read(sdHead, sizeof sdHead);
-        Log(log, Utils::Format("6. SD の %s: %llu バイト", kLayeredFsPath, (unsigned long long)sd.GetSize()));
-        Log(log, std::string("   先頭が RomFS の fa と") + (std::memcmp(sdHead, faHead, sizeof sdHead) == 0 ? "同じ" : "違う"));
-        sd.Close();
-    } else {
-        Log(log, std::string("6. SD に ") + kLayeredFsPath + " は無い");
+// 本体: 結果を log に書いていく
+void Test(std::string &log) {
+    // 1. 自分の RomFS（ゲームが rom: として読むもの）
+    u8 zeros[0xC] = {};
+    FS_Path archPath = {PATH_EMPTY, 1, ""};
+    FS_Path filePath = {PATH_BINARY, sizeof(zeros), zeros};
+    Handle fh = 0;
+    Result rc = FSUSER_OpenFileDirectly(&fh, ARCHIVE_ROMFS, archPath, filePath, FS_OPEN_READ, 0);
+    Log(log, Utils::Format("1. 自分の RomFS: 0x%08lX %s", (unsigned long)rc, R_SUCCEEDED(rc) ? "OK" : "開けない"));
+    u64 faOff = 0, faSize = 0;
+    if (R_SUCCEEDED(rc)) {
+        if (FindFa(fh, log, faOff, faSize)) {
+            // 読み込み速度（fa の先頭から 8MB）
+            Reader r(fh);
+            u8 *buf = new u8[kChunk];
+            u64 start = svcGetSystemTick();
+            u32 done = 0;
+            for (; done < kSpeedBytes && done < faSize; done += kChunk)
+                if (R_FAILED(r.Read(faOff + done, buf, kChunk))) break;
+            u64 ticks = svcGetSystemTick() - start;
+            delete[] buf;
+            u32 ms = static_cast<u32>(ticks / (SYSCLOCK_ARM11 / 1000));
+            Log(log, Utils::Format("   読み込み速度: 約 %lu KB/秒", (unsigned long)(ms ? (u64)(done >> 10) * 1000 / ms : 0)));
+        }
+        FSFILE_Close(fh);
+    }
+
+    // 2〜4. 本体・更新データの RomFS をタイトル ID で開く
+    TryTitle(log, "2. 本体 (SD)", 0x0004000000155100ULL, MEDIATYPE_SD);
+    TryTitle(log, "3. 本体 (カード)", 0x0004000000155100ULL, MEDIATYPE_GAME_CARD);
+    TryTitle(log, "4. 更新データ (SD)", 0x0004000E00155100ULL, MEDIATYPE_SD);
+
+    // 5. SD の LayeredFS 用 fa（あれば）
+    for (const char *path : {kLayeredFsPath, kLayeredFsUpdatePath}) {
+        File sd;
+        if (File::Open(sd, path, File::READ) == File::OPResult::SUCCESS) {
+            Log(log, Utils::Format("5. SD の %s: %llu バイト", path, (unsigned long long)sd.GetSize()));
+            sd.Close();
+        } else {
+            Log(log, std::string("5. SD に ") + path + " は無い");
+        }
     }
 }
 } // namespace
