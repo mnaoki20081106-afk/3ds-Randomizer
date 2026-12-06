@@ -414,16 +414,7 @@ void Yw2Randomizer::YokaiInheritance(const Yokai &o, Yokai &n) {
             }
         }
     }
-    if (_opt.baseStat == StatMode::RankBased && n.rank == o.rank) {
-        // ランク準拠ではランクを優先する。同じランクへの進化・合体だけ、進化前より弱くならないようにする
-        // （上のランクへの進化は、ランクの差で必ず強くなる。ランクが下がる進化は、ランクどおり弱くなる）
-        // 能力ごとに大きいほうを取ると合計がランクの範囲を超えるので、合計で比べて弱ければ進化前の値にする
-        if (n.maxStat[0] < o.maxStat[0]) { n.maxStat[0] = o.maxStat[0]; n.minStat[0] = o.minStat[0]; }
-        int sn = 0, so = 0;
-        for (int i = 1; i < 5; i++) { sn += n.maxStat[i]; so += o.maxStat[i]; }
-        if (sn < so)
-            for (int i = 1; i < 5; i++) { n.maxStat[i] = o.maxStat[i]; n.minStat[i] = o.minStat[i]; }
-    }
+    // ランク準拠では進化・合体の後もその妖怪のランクだけで決める（進化前より弱くなることもある）
     if (_opt.attack == Mode::Follow) n.attack = o.attack;
     if (_opt.technique == Mode::Follow) n.technique = o.technique;
     if (_opt.inspirit == Mode::Follow) n.inspirit = o.inspirit;
