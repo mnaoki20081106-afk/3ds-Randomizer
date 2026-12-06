@@ -101,7 +101,7 @@ void DrawTop(const State &st) {
     top.Text(12, 24, std::string("―――――――――――――――――――――――――――――"), pal::FrameGrey);
     if (!st.rows.empty()) {
         const Item &it = Items()[st.rows[st.focus]];
-        top.Text(12, 42, it.label, pal::HeadOrange);
+        top.Text(12, 42, it.label, pal::Accent);
         const std::string help = it.help;
         int y = 64;
         for (size_t p = 0; p <= help.size() && y < 150;) {
@@ -131,11 +131,11 @@ void DrawBottom(const State &st) {
     for (int i = 0; i < 4; i++) {
         const Rect r = TabRect(i);
         const bool on = i == st.tab;
-        c.Fill(r, on ? pal::HeadOrange : pal::PillFill);
-        c.Box(r, on ? pal::HeadOrange : pal::PillEdge);
+        c.Fill(r, on ? pal::Accent : pal::PillFill);
+        c.Box(r, on ? pal::Accent : pal::PillEdge);
         c.TextC(r, kTabNames[i], on ? Rgb{255, 255, 255} : pal::TextDim);
     }
-    c.HLine(10, 51, 300, pal::HeadOrange);
+    c.HLine(10, 51, 300, pal::Accent);
 
     for (int slot = 0; slot < kRows; slot++) {
         const int k = st.scroll + slot;
@@ -150,7 +150,7 @@ void DrawBottom(const State &st) {
         const int v = it.get(Opt());
         if (en) ui::DrawField(c, field);
         else c.Box(field, pal::CellEdge);
-        const Rgb vc = !en ? pal::TextDim : v == 0 ? pal::TextDark : Rgb{200, 90, 10};
+        const Rgb vc = !en ? pal::TextDim : v == 0 ? pal::TextDark : pal::ValueBlue;
         c.TextC(field, ValueText(it, v), vc);
         if (focused) ui::DrawFocus(c, {field.x - 2, field.y - 2, field.w + 4, field.h + 4});
     }
@@ -163,7 +163,7 @@ void DrawBottom(const State &st) {
     }
     ui::DrawButton(c, kBtnSeed, "Y シード");
     ui::DrawButton(c, kBtnPreset, "X おまかせ");
-    c.Fill(kBtnGen, pal::HeadOrange);
+    c.Fill(kBtnGen, pal::Accent);
     c.Box(kBtnGen, pal::SubEdge);
     c.TextC(kBtnGen, "START 生成", {255, 255, 255});
     c.Present(OSD::GetBottomScreen());

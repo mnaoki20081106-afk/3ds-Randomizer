@@ -31,20 +31,21 @@ namespace pal {
     constexpr Rgb BtnFill    { 246, 246, 246 };
     constexpr Rgb BtnEdge    { 110, 110, 113 };
     constexpr Rgb FieldGrey  { 214, 214, 214 };
-    constexpr Rgb Focus      { 250, 170, 20 };
-    constexpr Rgb Unsaved    { 240, 165, 40 };
+    constexpr Rgb Focus      { 90, 195, 250 };    // 選んでいる枠（明るい水色）
+    constexpr Rgb Unsaved    { 90, 195, 250 };
     constexpr Rgb CloseRed   { 160, 55, 55 };
     constexpr Rgb CloseFill  { 170, 41, 38 };
-    constexpr Rgb HeadOrange { 230, 140, 30 };
+    constexpr Rgb Accent     { 30, 128, 205 };    // 基調の青（白い文字が読める濃さ）
     constexpr Rgb HeadBlue   { 73, 146, 228 };
-    constexpr Rgb SubEdge    { 96, 74, 35 };
-    constexpr Rgb SubFill    { 22, 18, 14 };
+    constexpr Rgb SubEdge    { 28, 72, 115 };
+    constexpr Rgb SubFill    { 12, 22, 36 };     // 選んでいる行
     constexpr Rgb CellEdge   { 64, 63, 69 };
     constexpr Rgb CellFill   { 16, 15, 21 };
     constexpr Rgb PillFill   { 28, 28, 38 };
     constexpr Rgb PillEdge   { 80, 79, 88 };
     constexpr Rgb DotOff     { 88, 88, 98 };
     constexpr Rgb Label      { 70, 130, 210 };   // top-screen labels
+    constexpr Rgb ValueBlue  { 18, 96, 178 };    // 明るい欄の中の、変える値の文字
     constexpr Rgb Green      { 108, 191, 110 };
 }
 

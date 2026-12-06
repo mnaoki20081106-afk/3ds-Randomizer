@@ -352,7 +352,7 @@ private:
             ui::Canvas top(400, 240);
             top.Clear(ui::pal::Bg);
             top.Text(16, 14, "3ds-Randomizer  fa を作っています", ui::pal::Title);
-            top.Text(16, 50, _phase, ui::pal::HeadOrange);
+            top.Text(16, 50, _phase, ui::pal::Accent);
             top.Text(16, 74, ui::FitText(_step, 368), ui::pal::Text);
             if (_total) top.Text(16, 106, Utils::Format("%llu / %llu MB", _done >> 20, _total >> 20), ui::pal::Text);
             if (!left.empty()) top.Text(16, 128, left, ui::pal::TextDim);
@@ -365,7 +365,7 @@ private:
             ui::Canvas bot(320, 240, true);   // ピクセルバッファを使わない（生成中はメモリを空けておく）
             ui::DrawWindow(bot);
             ui::DrawTitle(bot, "生成中", 310);
-            bot.TextC({20, 60, 280, 20}, _phase, ui::pal::HeadOrange);
+            bot.TextC({20, 60, 280, 20}, _phase, ui::pal::Accent);
             // 全体のゲージ
             const ui::Rect bar{20, 96, 280, 24};
             bot.Box(bar, ui::pal::FrameWhite);
