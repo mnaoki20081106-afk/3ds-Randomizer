@@ -45,6 +45,8 @@ jobs:
             "$(stat -c%s 3ds-Randomizer.3gx)" > latest.txt
           # 追加データ: 置き場所<TAB>SHA-256<TAB>サイズ
           printf 'ext/%s\t%s\t%s\n' updater.bin "$(sha256sum ext/updater.bin | cut -d' ' -f1)" "$(stat -c%s ext/updater.bin)" > data-manifest.txt
+          # 日本語入力の変換辞書（3gx と同じ場所に置く）
+          printf '%s\t%s\t%s\n' kanji-list.txt "$(sha256sum dict/kanji-list.txt | cut -d' ' -f1)" "$(stat -c%s dict/kanji-list.txt)" >> data-manifest.txt
           cat data-manifest.txt
           cat latest.txt
       - uses: softprops/action-gh-release@v2
@@ -58,4 +60,5 @@ jobs:
             latest.txt
             data-manifest.txt
             ext/updater.bin
+            dict/kanji-list.txt
           generate_release_notes: true

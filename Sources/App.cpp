@@ -873,7 +873,7 @@ void RepairAttributes() {
 // ---------------------------------------------------------------------------
 namespace {
 constexpr int kSlots = 10;
-constexpr u32 kNameMax = 24;   // 保存の名前の長さ（英数字・記号）
+constexpr u32 kNameMax = 24;   // 保存の名前の長さ（文字数。日本語も可）
 const std::string kSaveDir = std::string(kPluginDir) + "/saves";
 std::string SlotPath(int i) { return kSaveDir + Utils::Format("/slot%d.sav", i + 1); }
 std::string SlotLogPath(int i) { return kSaveDir + Utils::Format("/slot%d_log.txt", i + 1); }
@@ -982,7 +982,7 @@ int ChooseSlot(const std::string &title) {
 
 // 名前を聞く（B でやめたら false）。前後の空白は消す
 bool AskName(const std::string &title, const std::string &start, std::string &name) {
-    Keyboard kb(title + Utils::Format("\n英数字・記号で %u 文字まで。空のままでも保存できます", (unsigned)kNameMax));
+    Keyboard kb(title + Utils::Format("\n%u 文字まで。空のままでも保存できます", (unsigned)kNameMax));
     kb.SetMaxLength(kNameMax);
     std::string s = start;
     if (kb.Open(s, start) < 0) return false;

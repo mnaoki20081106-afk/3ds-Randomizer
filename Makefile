@@ -14,7 +14,7 @@ PLGINFO 	:= 	3ds-Randomizer.plgInfo
 
 BUILD		:= 	Build
 INCLUDES	:= 	Includes Sources/core Sources/ui
-SOURCES 	:= 	Sources Sources/core Sources/ui
+SOURCES 	:= 	Sources Sources/core Sources/ui Sources/jpkb
 
 VERSION		?= 	$(shell git describe --tags --always 2>/dev/null)
 COMMIT		:= 	$(shell git rev-parse --short HEAD 2>/dev/null)

@@ -10,3 +10,5 @@ all:
 	$(CXX) $(FLAGS) yw2_test.cpp $(SRC) -o out/yw2_test
 	python3 make_yw2.py out/base.fa out/update.fa
 	out/yw2_test out/base.fa out/update.fa out/base.out.fa out/update.out.fa
+	$(CXX) $(FLAGS) -I../Sources/jpkb jpime_test.cpp ../Sources/jpkb/JpIme.cpp -o out/jpime_test
+	out/jpime_test ../dict/kanji-list.txt
