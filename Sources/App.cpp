@@ -872,7 +872,8 @@ void RepairAttributes() {
 // リストア: SD の fa に、保存した中身を書き戻す（fa の書き直しはしない）
 // ---------------------------------------------------------------------------
 namespace {
-constexpr int kSlots = 5;
+constexpr int kSlots = 10;
+constexpr u32 kNameMax = 24;   // 保存の名前の長さ（英数字・記号）
 const std::string kSaveDir = std::string(kPluginDir) + "/saves";
 std::string SlotPath(int i) { return kSaveDir + Utils::Format("/slot%d.sav", i + 1); }
 std::string SlotLogPath(int i) { return kSaveDir + Utils::Format("/slot%d_log.txt", i + 1); }
@@ -925,16 +926,7 @@ bool SdCopy(const std::string &from, const std::string &to) {
 }
 
 // 保存ファイルの説明から 1 行（"key=value"）
-std::string HeaderValue(const std::string &h, const char *key) {
-    const std::string k = std::string(key) + "=";
-    for (size_t p = 0; p < h.size();) {
-        size_t e = h.find('\n', p);
-        if (e == std::string::npos) e = h.size();
-        if (h.compare(p, k.size(), k) == 0) return h.substr(p + k.size(), e - p - k.size());
-        p = e + 1;
-    }
-    return "";
-}
+std::string HeaderValue(const std::string &h, const char *key) { return rnd::SaveHeaderValue(h, key); }
 
 // random_log.txt の頭からシードを読む（生成した時の設定）。無ければ空
 std::string SeedFromLog() {
@@ -952,25 +944,31 @@ std::string SeedFromLog() {
     return s;
 }
 
-// スロットの一覧（選ぶ画面に出す文字）
+// スロットの保存ファイルの説明を読む（無い・読めない時は false。readable: ファイルはあるが読めない時 false）
+bool SlotHeader(int i, std::string &header, bool &exists) {
+    Handle h;
+    exists = false;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, SlotPath(i).c_str()), FS_OPEN_READ, 0))) return false;
+    exists = true;
+    SdRwFile f(h);
+    std::string error;
+    const bool ok = rnd::ReadSaveHeader(f, header, error);
+    FSFILE_Close(h);
+    return ok;
+}
+
+// スロットの一覧（選ぶ画面に出す文字）: 「1: 名前  日時  シード」
 std::vector<std::string> SlotLabels() {
     std::vector<std::string> v;
     for (int i = 0; i < kSlots; i++) {
-        std::string label = Utils::Format("スロット %d: ", i + 1);
-        Handle h;
-        if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, SlotPath(i).c_str()), FS_OPEN_READ, 0))) {
-            v.push_back(label + "（空き）");
-            continue;
-        }
-        SdRwFile f(h);
-        std::string header, error;
-        if (rnd::ReadSaveHeader(f, header, error)) {
-            const std::string seed = HeaderValue(header, "seed");
-            label += HeaderValue(header, "date") + "  シード " + (seed.empty() ? "?" : seed);
+        std::string label = Utils::Format("%d: ", i + 1), header;
+        bool exists = false;
+        if (SlotHeader(i, header, exists)) {
+            const std::string name = HeaderValue(header, "name"), seed = HeaderValue(header, "seed");
+            label += (name.empty() ? std::string("（名前なし）") : name) + "  " + HeaderValue(header, "date") + "  シード " + (seed.empty() ? "?" : seed);
         } else {
-            label += "（読めません）";
+            label += exists ? "（読めません）" : "（空き）";
         }
-        FSFILE_Close(h);
         v.push_back(label);
     }
     return v;
@@ -980,6 +978,17 @@ int ChooseSlot(const std::string &title) {
     std::vector<std::string> labels = SlotLabels();
     Keyboard kb(title, labels);
     return kb.Open();
+}
+
+// 名前を聞く（B でやめたら false）。前後の空白は消す
+bool AskName(const std::string &title, const std::string &start, std::string &name) {
+    Keyboard kb(title + Utils::Format("\n英数字・記号で %u 文字まで。空のままでも保存できます", (unsigned)kNameMax));
+    kb.SetMaxLength(kNameMax);
+    std::string s = start;
+    if (kb.Open(s, start) < 0) return false;
+    size_t a = s.find_first_not_of(' '), b = s.find_last_not_of(' ');
+    name = a == std::string::npos ? "" : s.substr(a, b - a + 1);
+    return true;
 }
 
 // 保存・リストアの前後の共通の準備（生成と同じ: メモリの見張り・途中経過・SD）
@@ -1009,7 +1018,7 @@ void ShowFailure(const char *title, const std::string &error) {
     MessageBox(title, detail)();
 }
 
-bool DoSaveSlot(int slot, std::string &error) {
+bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     Progress prog;
     prog.SetTitle("3ds-Randomizer  ランダム化を保存しています");
     prog.SetPhase("元の fa を開いています", 0, 50);
@@ -1034,7 +1043,8 @@ bool DoSaveSlot(int slot, std::string &error) {
     // 説明: 日時・シード・版など
     const time_t now = time(nullptr);
     const struct tm *t = gmtime(&now);   // 3DS の時計（本体の設定の時刻）
-    std::string header = Utils::Format("date=%04d-%02d-%02d %02d:%02d\n", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min);
+    std::string header = name.empty() ? "" : "name=" + name + "\n";
+    header += Utils::Format("date=%04d-%02d-%02d %02d:%02d\n", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min);
     header += "seed=" + SeedFromLog() + "\n";
     header += std::string("version=") + PLUGIN_VERSION + "\n";
     header += std::string("update=") + (orig.hasUpdate ? "1" : "0") + "\n";
@@ -1123,18 +1133,62 @@ bool DoRestoreSlot(int slot, std::string &error) {
     prog.Finish();
     return true;
 }
+// 保存ファイルの名前だけを変える（.tmp に写してから入れ替える）
+bool RenameSlot(int slot, const std::string &name, std::string &error) {
+    const std::string path = SlotPath(slot), tmp = path + ".tmp";
+    Handle sh;
+    if (R_FAILED(FSUSER_OpenFile(&sh, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ, 0))) { error = "保存ファイルがありません"; return false; }
+    bool ok;
+    {
+        struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{sh};
+        SdRwFile src(sh);
+        std::string header;
+        if (!rnd::ReadSaveHeader(src, header, error)) return false;
+        header = rnd::SetSaveHeaderValue(header, "name", name);
+        SdDelete(tmp);
+        Handle oh;
+        if (R_FAILED(FSUSER_OpenFile(&oh, g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { error = "保存ファイルを作れません"; return false; }
+        static u8 buf[16 * 1024];
+        {
+            SdSink sink(oh, buf, sizeof buf);
+            ok = rnd::RewriteSaveHeader(src, header, sink, error) && sink.Flush();
+            if (ok && R_FAILED(FSFILE_SetSize(oh, sink.Written()))) ok = false;
+        }
+        FSFILE_Close(oh);
+    }
+    if (!ok) {
+        SdDelete(tmp);
+        if (error.empty()) error = "SD に書けません（空き容量を確認してください）";
+        return false;
+    }
+    SdDelete(path);
+    if (R_FAILED(RenameSd(tmp, path))) { error = "保存ファイルの名前を変えられません"; return false; }
+    return true;
+}
+
+std::string SlotTitle(int slot, const std::string &header) {
+    const std::string name = HeaderValue(header, "name");
+    return Utils::Format("スロット %d", slot + 1) + (name.empty() ? "" : "「" + name + "」");
+}
 } // namespace
 
 void SaveSlotEntry() {
     SlotSession session;
     if (!session.ok) { MessageBox("SD を開けません")(); return; }
-    const int slot = ChooseSlot("ランダム化を保存\n今の fa のランダム化を、どのスロットに保存しますか？\n（前の中身は上書きされます）");
+    const int slot = ChooseSlot("ランダム化を保存\n今の fa のランダム化を、どのスロットに保存しますか？");
     if (slot < 0) return;
+    std::string old, name;
+    bool exists = false;
+    const bool used = SlotHeader(slot, old, exists);
+    if (exists && !(MessageBox("ランダム化を保存",
+                               (used ? SlotTitle(slot, old) : Utils::Format("スロット %d", slot + 1)) +
+                                   " には保存があります。\n上書きしますか？", DialogType::DialogYesNo))()) return;
+    if (!AskName(Utils::Format("スロット %d に付ける名前", slot + 1), used ? HeaderValue(old, "name") : "", name)) return;
     std::string error;
     Trace(Utils::Format("保存 スロット %d", slot + 1));
-    if (!DoSaveSlot(slot, error)) { ShowFailure("保存できませんでした", error); return; }
+    if (!DoSaveSlot(slot, name, error)) { ShowFailure("保存できませんでした", error); return; }
     std::vector<std::string>().swap(g_trace);
-    MessageBox("ランダム化を保存", Utils::Format("スロット %d に保存しました", slot + 1))();
+    MessageBox("ランダム化を保存", Utils::Format("スロット %d に保存しました", slot + 1) + (name.empty() ? "" : "\n名前: " + name))();
 }
 
 void RestoreSlotEntry() {
@@ -1142,15 +1196,60 @@ void RestoreSlotEntry() {
     if (!session.ok) { MessageBox("SD を開けません")(); return; }
     const int slot = ChooseSlot("保存したランダム化に戻す\nどのスロットに戻しますか？");
     if (slot < 0) return;
+    std::string header;
+    bool exists = false;
+    if (!SlotHeader(slot, header, exists)) { MessageBox(exists ? "保存ファイルを読めません" : "このスロットは空きです")(); return; }
     if (!(MessageBox("保存したランダム化に戻す",
-                     Utils::Format("SD の fa を、スロット %d に保存したランダム化に戻します。\n"
-                                   "今の fa のランダム化は消えます（必要なら先に保存してください）。\n"
-                                   "よろしいですか？", slot + 1), DialogType::DialogYesNo))()) return;
+                     "SD の fa を、" + SlotTitle(slot, header) + " に保存したランダム化に戻します。\n"
+                     "今の fa のランダム化は消えます（必要なら先に保存してください）。\n"
+                     "よろしいですか？", DialogType::DialogYesNo))()) return;
     std::string error;
     Trace(Utils::Format("リストア スロット %d", slot + 1));
     if (!DoRestoreSlot(slot, error)) { ShowFailure("戻せませんでした", error); return; }
     std::vector<std::string>().swap(g_trace);
-    MessageBox("保存したランダム化に戻す", Utils::Format("スロット %d のランダム化に戻しました\nゲームを起動し直すと反映されます", slot + 1))();
+    MessageBox("保存したランダム化に戻す", SlotTitle(slot, header) + " のランダム化に戻しました\nゲームを起動し直すと反映されます")();
+}
+
+void ManageSlotEntry() {
+    SlotSession session;
+    if (!session.ok) { MessageBox("SD を開けません")(); return; }
+    for (;;) {
+        const int slot = ChooseSlot("保存したランダム化の管理\nどのスロットですか？");
+        if (slot < 0) return;
+        std::string header;
+        bool exists = false;
+        const bool used = SlotHeader(slot, header, exists);
+        if (!exists) { MessageBox("このスロットは空きです")(); continue; }
+        const std::string title = used ? SlotTitle(slot, header) : Utils::Format("スロット %d（読めません）", slot + 1);
+        std::vector<std::string> items = {"名前を変える", "詳しく見る", "消す"};
+        if (!used) items = {"消す"};
+        Keyboard kb("保存したランダム化の管理\n" + title, items);
+        const int pick = kb.Open();
+        if (pick < 0) continue;
+        const std::string what = items[pick];
+        if (what == "名前を変える") {
+            std::string name, error;
+            if (!AskName(title + " の新しい名前", HeaderValue(header, "name"), name)) continue;
+            if (!RenameSlot(slot, name, error)) { MessageBox("名前を変えられませんでした", error)(); continue; }
+            MessageBox("保存したランダム化の管理", name.empty() ? std::string("名前を消しました") : "名前を「" + name + "」にしました")();
+        } else if (what == "詳しく見る") {
+            const std::string name = HeaderValue(header, "name"), seed = HeaderValue(header, "seed");
+            const s64 size = SdFileSize(SlotPath(slot));
+            std::string text = "名前: " + (name.empty() ? std::string("（なし）") : name) +
+                               "\n保存した日時: " + HeaderValue(header, "date") +
+                               "\nシード: " + (seed.empty() ? std::string("?") : seed) +
+                               "\n保存した版: " + HeaderValue(header, "version") +
+                               "\n更新データ: " + (HeaderValue(header, "update") == "1" ? "あり" : "なし") +
+                               Utils::Format("\n大きさ: %lld KB", (long long)((size + 1023) / 1024)) +
+                               "\nランダム化の内容: " + (SdFileSize(SlotLogPath(slot)) >= 0 ? SlotLogPath(slot) : std::string("（なし）"));
+            MessageBox(title, text)();
+        } else {
+            if (!(MessageBox("保存したランダム化の管理", title + " を消します。\nよろしいですか？", DialogType::DialogYesNo))()) continue;
+            SdDelete(SlotPath(slot));
+            SdDelete(SlotLogPath(slot));
+            MessageBox("保存したランダム化の管理", title + " を消しました")();
+        }
+    }
 }
 
 void ApplyPendingFa() {

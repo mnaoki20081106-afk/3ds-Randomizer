@@ -184,6 +184,99 @@ bool SaveRandomization(FileStore &store, OutFa &cur, const std::string &header, 
     return true;
 }
 
+std::string SaveHeaderValue(const std::string &h, const char *key) {
+    const std::string k = std::string(key) + "=";
+    for (size_t p = 0; p < h.size();) {
+        size_t e = h.find('\n', p);
+        if (e == std::string::npos) e = h.size();
+        if (h.compare(p, k.size(), k) == 0) return h.substr(p + k.size(), e - p - k.size());
+        p = e + 1;
+    }
+    return "";
+}
+
+std::string SetSaveHeaderValue(const std::string &h, const char *key, const std::string &value) {
+    const std::string k = std::string(key) + "=";
+    std::string v = value;
+    for (char &c : v) if (c == '\n' || c == '\r') c = ' ';
+    std::string out;
+    bool done = false;
+    for (size_t p = 0; p < h.size();) {
+        size_t e = h.find('\n', p);
+        if (e == std::string::npos) e = h.size();
+        const std::string line = h.substr(p, e - p);
+        p = e + 1;
+        if (line.compare(0, k.size(), k) == 0) {
+            if (!done && !v.empty()) out += k + v + "\n";
+            done = true;
+        } else if (!line.empty()) {
+            out += line + "\n";
+        }
+    }
+    if (!done && !v.empty()) out = k + v + "\n" + out;
+    return out;
+}
+
+bool RewriteSaveHeader(Source &src, const std::string &header, Sink &rawOut, std::string &error) {
+    if (header.size() > 64 * 1024) { error = "説明が長すぎます"; return false; }
+    Reader r(src);
+    std::string old;
+    if (!ReadHeader(r, old, error)) return false;
+    const uint64_t bodyStart = r.Pos();
+    r.crc = 0;
+    // 形を確かめる（表・マップ・ショップの中身は見ない）
+    for (;;) {
+        uint16_t len = 0;
+        std::string path;
+        uint8_t kind = 0;
+        uint32_t size = 0;
+        if (!r.U16(len)) { error = "保存ファイルが壊れています"; return false; }
+        if (len == 0) break;
+        if (!r.Str(len, path) || !r.U8(kind) || !r.U32(size)) { error = "保存ファイルが壊れています"; return false; }
+        if (kind == 0) {
+            if (!r.Consume(size)) { error = "保存ファイルが壊れています: " + path; return false; }
+        } else if (kind == 1) {
+            for (;;) {
+                uint32_t off = 0, n = 0;
+                if (!r.U32(off)) { error = "保存ファイルが壊れています: " + path; return false; }
+                if (off == kRunEnd) break;
+                if (!r.U32(n) || uint64_t(off) + n > size || !r.Consume(n)) { error = "保存ファイルが壊れています: " + path; return false; }
+            }
+        } else {
+            error = "保存ファイルが壊れています（種類）";
+            return false;
+        }
+    }
+    char end[4];
+    if (!r.Bytes(end, 4) || std::memcmp(end, kEnd, 4) != 0) { error = "保存ファイルが途中で切れています"; return false; }
+    const uint64_t bodyEnd = r.Pos();
+    // 元の CRC（説明も含めた全体）を確かめる
+    {
+        Reader all(src);
+        uint8_t buf[512];
+        for (uint64_t left = bodyEnd; left;) {
+            const size_t k = left < sizeof buf ? size_t(left) : sizeof buf;
+            if (!all.Bytes(buf, k)) { error = "保存ファイルを読めません"; return false; }
+            left -= k;
+        }
+        uint32_t saved = 0;
+        if (r.Left() != 0 && (r.Left() != 4 || !r.U32(saved) || saved != all.crc)) { error = "保存ファイルが壊れています（CRC が合いません）"; return false; }
+    }
+    // 新しい説明 + 元の中身 + 新しい CRC
+    CrcSink out(rawOut);
+    if (!out.Write(kMagic, 8) || !PutU32(out, uint32_t(header.size())) || !out.Write(header.data(), header.size())) { error = "書き込めません"; return false; }
+    r.Seek(bodyStart);
+    uint8_t buf[4096];
+    for (uint64_t left = bodyEnd - bodyStart; left;) {
+        const size_t k = left < sizeof buf ? size_t(left) : sizeof buf;
+        if (!r.Bytes(buf, k)) { error = "保存ファイルを読めません"; return false; }
+        if (!out.Write(buf, k)) { error = "書き込めません"; return false; }
+        left -= k;
+    }
+    if (!PutU32(rawOut, out.crc)) { error = "書き込めません"; return false; }
+    return true;
+}
+
 bool ReadSaveHeader(Source &src, std::string &header, std::string &error) {
     Reader r(src);
     return ReadHeader(r, header, error);

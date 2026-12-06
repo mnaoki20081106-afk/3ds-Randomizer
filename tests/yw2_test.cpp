@@ -550,6 +550,60 @@ int main(int, char **argv) {
             }
             // 今 d1 は snapB
 
+            // (6b) 名前: 説明の行を書き換え、保存ファイルの説明だけを入れ替える（中身はそのまま、CRC は付け直す）
+            {
+                const std::string h0 = "date=2026-12-06 10:00\nseed=4242\nversion=v0.2.29\nupdate=1\n";
+                CHECK(SaveHeaderValue(h0, "seed") == "4242" && SaveHeaderValue(h0, "name") == "");
+                std::string h1 = SetSaveHeaderValue(h0, "name", "1st run");
+                CHECK(SaveHeaderValue(h1, "name") == "1st run" && SaveHeaderValue(h1, "seed") == "4242" && SaveHeaderValue(h1, "update") == "1");
+                std::string h2 = SetSaveHeaderValue(h1, "name", "a\nseed=1\rb");   // 改行を入れて別の行を作れない
+                CHECK(SaveHeaderValue(h2, "name") == "a seed=1 b" && SaveHeaderValue(h2, "seed") == "4242");
+                CHECK(SetSaveHeaderValue(h1, "name", "") == h0);                    // 空にすると行が消える
+                CHECK(SetSaveHeaderValue(h0, "seed", "77") == "date=2026-12-06 10:00\nseed=77\nversion=v0.2.29\nupdate=1\n");
+
+                auto rewrite = [&](const Bytes &in, const std::string &h, Bytes &out) {
+                    out.clear();
+                    MemSource src(in);
+                    MemSink so(out);
+                    return RewriteSaveHeader(src, h, so, err);
+                };
+                Sav v0;
+                CHECK(ParseSav(savB, v0));
+                Bytes named;
+                const std::string hn = SetSaveHeaderValue(v0.header, "name", "My Save #1");
+                CHECK(rewrite(savB, hn, named));
+                {
+                    Sav v;
+                    CHECK(ParseSav(named, v) && v.hasCrc && v.header == hn && v.ents.size() == v0.ents.size());
+                    for (size_t k = 0; k < v.ents.size(); k++)
+                        CHECK(v.ents[k].path == v0.ents[k].path && v.ents[k].kind == v0.ents[k].kind && v.ents[k].data == v0.ents[k].data && v.ents[k].runs == v0.ents[k].runs);
+                    std::string h;
+                    MemSource ms(named);
+                    CHECK(ReadSaveHeader(ms, h, err) && SaveHeaderValue(h, "name") == "My Save #1");
+                }
+                Bytes back;
+                CHECK(rewrite(named, v0.header, back) && back == savB);   // 元の説明に戻すとバイトまで同じ
+                CHECK(restoreOk(named, snapB, "名前を付けた保存"));
+                // CRC の無い古い保存も名前を付けられ、CRC が付く
+                Bytes old = BuildSav(v0, false), oldNamed;
+                CHECK(rewrite(old, hn, oldNamed) && oldNamed == named);
+                // 壊れた保存には名前を付けない
+                Bytes bad;
+                for (size_t cut : {size_t(0), size_t(7), size_t(20), named.size() / 2, named.size() - 5, named.size() - 1}) {
+                    Bytes t(named.begin(), named.begin() + cut);
+                    CHECK(!rewrite(t, hn, bad));
+                }
+                for (size_t pos : {size_t(3), size_t(12), named.size() / 3, named.size() - 8, named.size() - 2}) {
+                    Bytes t = named;
+                    t[pos] ^= 0x10;
+                    CHECK(!rewrite(t, hn, bad));
+                }
+                Bytes t = named;
+                t.push_back(0);
+                CHECK(!rewrite(t, hn, bad));
+                CHECK(!rewrite(named, std::string(70000, 'x'), bad));
+            }
+
             // (7) 本体だけ ⇔ 更新データあり の取り違えは読まない
             CHECK(mustFail(savB, "更新データの有無の取り違え", up ? nullptr : &update));
 

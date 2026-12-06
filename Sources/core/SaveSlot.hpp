@@ -19,6 +19,13 @@ bool SaveRandomization(FileStore &store, OutFa &cur, const std::string &header, 
 // 保存ファイルの説明だけを読む
 bool ReadSaveHeader(Source &src, std::string &header, std::string &error);
 
+// 説明の 1 行（"key=value"）を読む・書き換える（value の改行は空白にする。空なら行を消す）
+std::string SaveHeaderValue(const std::string &header, const char *key);
+std::string SetSaveHeaderValue(const std::string &header, const char *key, const std::string &value);
+
+// 保存ファイルの説明だけを入れ替えて out に写す（名前を変える時など）。中身の形と CRC を確かめてから写し、CRC を付け直す
+bool RewriteSaveHeader(Source &src, const std::string &header, Sink &out, std::string &error);
+
 // store: 元の fa（MarkTouched 済み。cur を SetOutputs で書き込み先にしておく）。cur: SD の今の fa。
 // 表が今の fa に入りきらない時は noRoom = true で false（その時は fa を作り直してから）
 bool RestoreRandomization(FileStore &store, OutFa &cur, Source &src,
