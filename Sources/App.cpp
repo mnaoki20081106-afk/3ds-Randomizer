@@ -816,10 +816,12 @@ static int RepairAttrFa(const std::string &path, int &fixed, std::string &error)
 }
 
 void RepairAttributes() {
-    if (!(MessageBox("属性ダメージのバグを直す（一時的）",
-                     "前の版（v0.2.21 まで）で作った fa の、属性ダメージの\n"
-                     "「整数・小数の種類」だけを直します（妖術で 999 ダメージになるバグ）。\n"
-                     "ランダム化の中身は変えないので、今のセーブデータのまま遊べます。\n"
+    if (!(MessageBox("999ダメージバグを直す",
+                     "v0.2.21 までに作った fa の、妖術で 999 ダメージになるバグを直します。\n"
+                     "（属性ダメージの欄の「整数・小数の種類」だけを書き換えます）\n\n"
+                     "注意: ランダム化された要素（妖怪・ステータス・技・弱点の倍率・\n"
+                     "ショップ・宝箱など）はそのままです。作り直さないので、\n"
+                     "今のセーブデータのまま遊べます。\n\n"
                      "よろしいですか？", DialogType::DialogYesNo))()) return;
     fsInit();
     std::string msg, error;
@@ -850,7 +852,7 @@ void RepairAttributes() {
         msg = "SD を開けません";
     }
     fsExit();
-    MessageBox("属性ダメージのバグを直す", msg)();
+    MessageBox("999ダメージバグを直す", msg)();
 }
 
 void ApplyPendingFa() {

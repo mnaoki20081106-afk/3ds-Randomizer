@@ -37,9 +37,10 @@ static void InitMenu(PluginMenu &menu) {
                           "L/R でタブ、↑↓で項目、←→で値、START で生成");
     menu += new MenuEntry("今の設定ですぐ生成", nullptr, App::GenerateEntry,
                           "設定画面を開かずに、前回の設定（settings.txt）で fa を作る");
-    menu += new MenuEntry("属性ダメージのバグを直す（一時的）", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
+    menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
                           "v0.2.21 までに作った fa で、妖術が 999 ダメージになるバグを直す。\n"
-                          "ランダム化の中身は変えないので、今のセーブデータのまま遊べる");
+                          "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
+                          "作り直さないので、今のセーブデータのまま遊べる");
     menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
                           "/luma/titles/ に置いた yw2_a.fa を消して、元のゲームに戻す");
 
