@@ -64,6 +64,10 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
 - 次にやること
   1. 初代の生成・検索・保存を実機で試してもらう
   2. YW3 の移植（表は `<マップ>.pck` の中・hackslash・battle_charaparam もある）。先に「名前の表を書き出す」の zip をもらう
+     - ユーザーの決定: 真打と同じ機能を全部入れる（魂・999 ダメージバグを直す・解禁も）＋ブシニャン T（バスターズT）の A・X・Y の技・ひっさつわざ・スキルを**追加**する
+     - 魂: YKWrandomizer の YW3 には無い。真打は `skill/soul_config` の妖怪の番号を入れ替える（元の exe）。スキヤキの soul_config を zip で見て、同じ形と確かめてから作る
+     - 機能を足す・外す時は必ずユーザーに言う（勝手に消さない）
+     - v0.2.61 で「名前の表を書き出す」に FixArea のマップ 12 個のフォルダを足した。スキヤキの zip 待ち
 - 技などの英語名の表は `tools/gen/gen_ykw_tables.py` で YKWrandomizer の Common/*.cs から作る（`Sources/core/YkwTables.cpp`）
 
 ### 分かっていること
