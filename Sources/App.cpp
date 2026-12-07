@@ -1485,25 +1485,47 @@ void DumpTextEntry(MenuEntry *) {
     {
         SlotSession session;
         if (!session.ok) { MessageBox("SD を開けません")(); return; }
-        // 1 回目: フォルダの一覧から、写すフォルダを決める
-        std::vector<std::string> pick, folders;
-        {
-            OriginalFa probe;
-            if (!probe.Open(error)) { MessageBox("書き出せません", error)(); return; }
-            folders = probe.base.Folders();
-            if (probe.hasUpdate)
-                for (const std::string &d : probe.update.Folders()) folders.push_back(d);
-        }
-        for (const std::string &d : folders) {
-            if (d.find("/map/") != std::string::npos) continue;
-            const bool want = d.find("text") != std::string::npos || d.find("msg") != std::string::npos ||
-                              d == "data/res/character/" || d == "data/res/battle/" || d == "data/res/skill/" || d == "data/res/item/";
-            if (want && std::find(pick.begin(), pick.end(), d) == pick.end()) pick.push_back(d);
-        }
         const std::string root = std::string(kPluginDir) + "/text_dump";
         SdMakeDirs(root);
-        std::string list = "# 3ds-Randomizer " + std::string(PLUGIN_VERSION) + " 名前の表の書き出し\n# 写したフォルダ\n";
-        for (const std::string &d : pick) list += d + "\n";
+        // 1 回目: フォルダを 1 つずつ見て、写すフォルダを決める。全部のフォルダは一覧を作らずに folders.txt へ直接書く
+        //（4000 以上あるので、メモリに持つと 2 回目に開く時のメモリが足りなくなる）
+        std::vector<std::string> pick;
+        {
+            const std::string fp = root + "/folders.txt";
+            SdDelete(fp);
+            Handle fh = 0;
+            if (R_FAILED(FSUSER_OpenFile(&fh, g_sdmc, fsMakePath(PATH_ASCII, fp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) fh = 0;
+            static u8 fbuf[4096];
+            SdSink fs(fh, fbuf, sizeof fbuf);
+            OriginalFa probe;
+            if (!probe.Open(error)) { if (fh) FSFILE_Close(fh); MessageBox("書き出せません", error)(); return; }
+            auto see = [&](const char *tag, rnd::Arc0 &a) {
+                const std::string head = std::string("# ") + tag + "\n";
+                if (fh) fs.Write(head.data(), head.size());
+                a.ForEachFolder([&](const char *dir) {
+                    const std::string d = dir;
+                    if (fh) { fs.Write(d.data(), d.size()); fs.Write("\n", 1); }
+                    if (d.find("/map/") != std::string::npos) return;
+                    const bool want = d.find("text") != std::string::npos || d.find("msg") != std::string::npos ||
+                                      d == "data/res/character/" || d == "data/res/battle/" || d == "data/res/skill/" || d == "data/res/item/";
+                    if (want && std::find(pick.begin(), pick.end(), d) == pick.end()) pick.push_back(d);
+                });
+            };
+            see("base", probe.base);
+            if (probe.hasUpdate) see("update", probe.update);
+            if (fh) { fs.Flush(); FSFILE_Close(fh); }
+        }
+        // list.txt も少しずつ書く（ファイルの数が多くてもメモリを使わない）
+        const std::string lp = root + "/list.txt";
+        SdDelete(lp);
+        Handle lh = 0;
+        if (R_FAILED(FSUSER_OpenFile(&lh, g_sdmc, fsMakePath(PATH_ASCII, lp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) lh = 0;
+        static u8 lbuf[4096];
+        SdSink ls(lh, lbuf, sizeof lbuf);
+        auto list = [&](const std::string &t) { if (lh) ls.Write(t.data(), t.size()); };
+        struct LClose { Handle &h; SdSink &s; ~LClose() { if (h) { s.Flush(); FSFILE_Close(h); } } } lclose{lh, ls};
+        list("# 3ds-Randomizer " + std::string(PLUGIN_VERSION) + " 名前の表の書き出し（全部のフォルダは folders.txt）\n# 写したフォルダ\n");
+        for (const std::string &d : pick) list(d + "\n");
         // 2 回目: 選んだフォルダの名前を残して開き、ファイルを写す
         OriginalFa orig;
         if (!orig.Open(error, pick)) { MessageBox("書き出せません", error)(); return; }
@@ -1511,13 +1533,13 @@ void DumpTextEntry(MenuEntry *) {
         unsigned files = 0, skipped = 0;
         u64 bytes = 0;
         auto dump = [&](rnd::Arc0 &a, const char *tag) {
-            list += std::string("\n# ") + tag + Utils::Format("（%u ファイル）\n", unsigned(a.FileCount()));
+            list(std::string("\n# ") + tag + Utils::Format("（%u ファイル）\n", unsigned(a.FileCount())));
             for (const std::string &d : pick) {
                 for (const std::string &n : a.ListFolder(d)) {
                     const int i = a.Find(d + n);
                     if (i < 0) continue;
                     const u32 size = a.FileAt(i).size;
-                    list += Utils::Format("%s%s\t%lu\n", d.c_str(), n.c_str(), (unsigned long)size);
+                    list(Utils::Format("%s%s\t%lu\n", d.c_str(), n.c_str(), (unsigned long)size));
                     if (size > (8u << 20) || bytes + size > (96ull << 20)) { skipped++; continue; }   // 大きすぎるものは写さない
                     const std::string dir = root + "/" + tag + "/" + d.substr(0, d.size() - 1);
                     SdMakeDirs(dir);
@@ -1541,20 +1563,6 @@ void DumpTextEntry(MenuEntry *) {
         };
         dump(orig.base, "base");
         if (orig.hasUpdate) dump(orig.update, "update");
-        list += "\n# 全部のフォルダ\n";
-        std::sort(folders.begin(), folders.end());
-        folders.erase(std::unique(folders.begin(), folders.end()), folders.end());
-        for (const std::string &d : folders) list += d + "\n";
-        {   // libctru の SD 操作で書く（CTRPF の File とは混ぜない）
-            const std::string lp = root + "/list.txt";
-            SdDelete(lp);
-            Handle h;
-            if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, lp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
-                u32 w = 0;
-                FSFILE_Write(h, &w, 0, list.data(), u32(list.size()), 0);
-                FSFILE_Close(h);
-            }
-        }
         text = Utils::Format("%u ファイル（%llu KB）を写しました", files, (unsigned long long)(bytes >> 10)) +
                (skipped ? Utils::Format("\n写さなかったもの: %u（大きすぎる・書けない）", skipped) : std::string()) +
                "\n場所: " + root + "\nフォルダごと zip にして送ってください";

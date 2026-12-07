@@ -60,6 +60,10 @@ public:
     std::vector<std::string> ListFolder(const std::string &dir) const;
     // フォルダ一覧（"data/res/map/t101d01/" など）
     std::vector<std::string> Folders() const;
+    // フォルダを 1 つずつ（一覧を作らない。並びは表の順）
+    void ForEachFolder(const std::function<void(const char *)> &fn) const {
+        for (uint32_t at : _dirNameAt) fn(_dirNameBlob.c_str() + at);
+    }
 
     size_t FileCount() const { return _fileTable.size() / 16; }
     // パス。名前を残していないファイルは "フォルダ/#crc" の形（エラー表示用）
