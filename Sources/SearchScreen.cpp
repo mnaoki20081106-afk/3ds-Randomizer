@@ -267,6 +267,7 @@ const char *RowHelp(int row) {
 }
 
 struct Search {
+    Search(rnd::IndexReader &r, size_t n) : ir(r), total(n) {}
     rnd::IndexReader &ir;
     size_t total;
     rnd::Query q;
@@ -362,7 +363,7 @@ struct Search {
 } // namespace
 
 void RunSearchScreen(rnd::IndexReader &ir, size_t total) {
-    Search s{ir, total};
+    Search s(ir, total);
     s.Run();
     int focus = 0;
     Repeat up, down;
