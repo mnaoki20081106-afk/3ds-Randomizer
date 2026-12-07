@@ -78,7 +78,12 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
             if (!ReadBlock(src, off + 4, n, plain)) { error = std::string(what) + "を読めません"; return false; }
             return true;
         }
-        if (!Room(size_t(size))) { error = std::string(what) + ": メモリが足りません"; return false; }
+        if (!Room(size_t(size))) {
+            char b[160];
+            std::snprintf(b, sizeof b, "%s: メモリが足りません（圧縮分 %u KB を読めない）", what, unsigned(size / 1024));
+            error = b;
+            return false;
+        }
         if (!ReadBlock(src, off, size, raw)) { error = std::string(what) + "を読めません"; return false; }
         const uint32_t need = Level5Size(raw.data());
         if (!Room(size_t(need) + 4096)) {
@@ -103,7 +108,12 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     Bytes().swap(plain);
 
     // ファイル表は展開したものをそのまま持つ（コピーを作らない）
-    if (!readTable(_fileOff, _nameOff - _fileOff, _fileTable, "ファイル表")) return false;
+    if (!readTable(_fileOff, _nameOff - _fileOff, _fileTable, "ファイル表")) {
+        char b[96];
+        std::snprintf(b, sizeof b, "\n（ファイル %d 個・フォルダ %d 個・展開すると %u KB）", fileCount, dirCount, unsigned(size_t(fileCount) * 16 / 1024));
+        error += b;
+        return false;
+    }
     if (_fileTable.size() < size_t(fileCount) * 16) { error = "ファイル表が短すぎます"; return false; }
     _fileTable.resize(size_t(fileCount) * 16);
     _fileTable.shrink_to_fit();

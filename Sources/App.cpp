@@ -1709,7 +1709,7 @@ void DumpTextEntry(MenuEntry *) {
             prog.SetPhase(Utils::Format("%u/%u ", unsigned(k + 1), unsigned(fas.size())) + (fas[k].first ? "update/" : "base/") + fas[k].second,
                           int(1000 * k / fas.size()), int(1000 * (k + 1) / fas.size()));
             std::string e;
-            if (!DumpOneFa(st, fas[k].first, fas[k].second, e)) failed += "\n" + e;
+            if (!DumpOneFa(st, fas[k].first, fas[k].second, e)) failed += "\n" + e + Utils::Format("（空きメモリ %u KB）", unsigned(ui::FreeHeapBytes() >> 10));
         }
         prog.Finish();
         text = Utils::Format("fa %u 個から %u ファイル（%llu KB）を写しました", unsigned(fas.size()), st.files, (unsigned long long)(st.bytes >> 10)) +
