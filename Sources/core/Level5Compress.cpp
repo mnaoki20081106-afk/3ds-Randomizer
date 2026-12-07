@@ -2,6 +2,7 @@
 #include "Level5Compress.hpp"
 #include "Inflate.hpp"
 #include <functional>
+#include <new>
 
 namespace rnd {
 namespace {
@@ -150,20 +151,36 @@ struct RingOut final : InflateOut {
         if (flushed < total) flushed = total;   // limit を超えた分は捨てる
     }
 };
-} // namespace
 
-bool Level5DecompressStream(const uint8_t *d, size_t n, const std::function<void(const uint8_t *, size_t)> &sink) {
-    if (n < 4) return false;
-    const uint32_t size = Level5Size(d);
-    const int method = d[0] & 7;
-    if (method == 0) {
-        size_t len = n - 4 < size ? n - 4 : size;
-        if (len) sink(d + 4, len);
-        return true;
+// 圧縮されたものの読み口。メモリ上（MemIn）と fa の中（SrcIn: 16KB ずつ読む）のどちらでも同じ展開をする
+struct MemIn {
+    const uint8_t *d;
+    bool bad = false;
+    uint8_t operator[](size_t i) { return d[i]; }
+};
+struct SrcIn {
+    Source &src;
+    uint64_t off, n;
+    SrcIn(Source &s, uint64_t o, uint64_t len) : src(s), off(o), n(len) {}
+    uint8_t buf[16 * 1024];
+    uint64_t at = 0;
+    size_t len = 0;
+    bool bad = false;
+    uint8_t operator[](size_t i) {
+        if (i < at || i >= at + len) {
+            at = i;
+            len = size_t(n - i < sizeof buf ? n - i : sizeof buf);
+            if (i >= n || !src.Read(off + i, buf, len)) { len = 0; bad = true; return 0; }
+        }
+        return buf[i - at];
     }
-    if (method > 5) return false;
-    RingOut out(size, sink);
-    bool ok = true;
+};
+template <class In> int32_t RdI32In(In &d, size_t p) {
+    return int32_t(uint32_t(d[p]) | (uint32_t(d[p + 1]) << 8) | (uint32_t(d[p + 2]) << 16) | (uint32_t(d[p + 3]) << 24));
+}
+
+// 方式 0〜4 を少しずつ展開する（方式 5 の zlib は呼ぶ側で扱う）。中身は Level5Decompress と同じ
+template <class In> bool StreamCore(In &d, size_t n, uint32_t size, int method, RingOut &out) {
     if (method == 1) {   // Lz10 と同じ
         size_t i = 4;
         int mask = 0, flags = 0;
@@ -214,8 +231,11 @@ bool Level5DecompressStream(const uint8_t *d, size_t n, const std::function<void
         if (pos + 2 > n) return false;
         uint8_t treeSize = d[pos++];
         uint8_t root = d[pos++];
-        const uint8_t *tree = d + pos;
-        pos += size_t(treeSize) * 2;
+        uint8_t tree[512];   // 木は最大 255 x 2 バイト。手元に写す（飛び飛びに読むので）
+        const size_t treeLen = size_t(treeSize) * 2;
+        if (pos + treeLen > n) return false;
+        for (size_t k = 0; k < treeLen; k++) tree[k] = d[pos + k];
+        pos += treeLen;
         int bit = 0;
         int32_t word = 0;
         int node = 0;
@@ -224,13 +244,13 @@ bool Level5DecompressStream(const uint8_t *d, size_t n, const std::function<void
         for (size_t o = 0; o < symbols;) {
             if (bit % 32 == 0) {
                 if (pos + 4 > n) return false;
-                word = RdI32(d + pos);
+                word = RdI32In(d, pos);
                 pos += 4;
             }
             node += ((cur & 0x3F) << 1) + 2;
             int dir = ((word >> ((31 - bit) & 31)) & 1) ? 1 : 2;
             bool leaf = ((cur >> 5 >> dir) & 1) != 0;
-            if (node - dir < 0 || size_t(node - dir) >= size_t(treeSize) * 2) return false;
+            if (node - dir < 0 || size_t(node - dir) >= treeLen) return false;
             cur = tree[node - dir];
             if (leaf) {
                 if (bitDepth == 8) out.Put(uint8_t(cur));
@@ -242,13 +262,61 @@ bool Level5DecompressStream(const uint8_t *d, size_t n, const std::function<void
             }
             bit++;
         }
-    } else {   // Zlib と同じ
+    } else {
+        return false;
+    }
+    return !d.bad;
+}
+} // namespace
+
+bool Level5DecompressStream(const uint8_t *d, size_t n, const std::function<void(const uint8_t *, size_t)> &sink) {
+    if (n < 4) return false;
+    const uint32_t size = Level5Size(d);
+    const int method = d[0] & 7;
+    if (method == 0) {
+        size_t len = n - 4 < size ? n - 4 : size;
+        if (len) sink(d + 4, len);
+        return true;
+    }
+    if (method > 5) return false;
+    RingOut out(size, sink);
+    bool ok = true;
+    if (method == 5) {   // Zlib と同じ
         const uint8_t *p = d + 4;
         size_t len = n - 4;
         bool hasHeader = len >= 2 && (p[0] & 0x0F) == 8 && ((p[0] << 8) | p[1]) % 31 == 0;
         if (hasHeader) { p += 2; len -= 2; }
         ok = InflateStream(p, len, out);
+    } else {
+        MemIn in{d};
+        ok = StreamCore(in, n, size, method, out);
     }
+    if (ok) out.Flush();
+    return ok;
+}
+
+bool Level5StreamFromSource(Source &src, uint64_t off, uint64_t n, const std::function<void(const uint8_t *, size_t)> &sink) {
+    uint8_t head[4];
+    if (n < 4 || !src.Read(off, head, 4)) return false;
+    const uint32_t size = Level5Size(head);
+    const int method = head[0] & 7;
+    if (method == 0) {
+        uint8_t buf[16 * 1024];
+        const uint64_t len = n - 4 < size ? n - 4 : size;
+        for (uint64_t p = 0; p < len;) {
+            const size_t k = size_t(len - p < sizeof buf ? len - p : sizeof buf);
+            if (!src.Read(off + 4 + p, buf, k)) return false;
+            sink(buf, k);
+            p += k;
+        }
+        return true;
+    }
+    if (method >= 5) return false;
+    RingOut out(size, sink);
+    SrcIn *in = new (std::nothrow) SrcIn(src, off, n);
+    if (!in) return false;
+    const bool ok = StreamCore(*in, size_t(n), size, method, out);
+    delete in;
     if (ok) out.Flush();
     return ok;
 }

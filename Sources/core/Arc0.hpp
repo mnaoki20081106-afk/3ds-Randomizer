@@ -59,6 +59,9 @@ private:
 // 中身は Level5Decompress と同じ
 bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, Bytes &out);
 
+// 名前表を展開しながら sink に渡すもの
+using NameStream = std::function<bool(const std::function<void(const uint8_t *, size_t)> &)>;
+
 class Arc0 {
 public:
     static constexpr size_t RingNeed = 96 * 1024;   // 名前表を少しずつ展開する時に要るメモリの目安
@@ -111,7 +114,7 @@ private:
     int FindDir(const std::string &dir) const;
     int FindInDir(int dir, uint32_t crc, const char *name) const;
     const char *NameIn(int dir, uint32_t nameOffsetInFolder) const;   // 残していなければ nullptr
-    bool ScanNames(const Bytes &raw, const std::vector<std::string> &keepNamesIn, bool &ordered, std::string &error);
+    bool ScanNames(const NameStream &raw, uint64_t tableSize, const std::vector<std::string> &keepNamesIn, bool &ordered, std::string &error);
     void SortDirs();
 
     Source *_src = nullptr;

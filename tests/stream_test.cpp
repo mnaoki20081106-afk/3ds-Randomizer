@@ -26,13 +26,25 @@ static void Same(const Bytes &in, const char *what) {
     if (ok1 != ok2 || (ok1 && full != st)) {
         if (gFail++ < 10) std::printf("NG %s: ok %d/%d size %zu/%zu\n", what, ok1, ok2, full.size(), st.size());
     }
+    struct Mem : Source {
+        Bytes b;
+        bool Read(uint64_t o, void *p, size_t n) override { if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
+        uint64_t Size() override { return b.size(); }
+    };
+    // zlib 以外は fa から少しずつ読む展開（ファイル表・名前表用）も同じ結果。前後に余計なデータがあっても範囲だけ読む
+    if (in.size() >= 4 && (in[0] & 7) <= 4) {
+        Mem m;
+        m.b.assign(3, 0xEE);
+        m.b.insert(m.b.end(), in.begin(), in.end());
+        m.b.insert(m.b.end(), 9, 0xEE);
+        Bytes z;
+        const bool ok3 = Level5StreamFromSource(m, 3, in.size(), [&](const uint8_t *p, size_t n) { z.insert(z.end(), p, p + n); });
+        if (ok3 != ok2 || (ok2 && z != st))
+            if (gFail++ < 10) std::printf("NG %s: Level5StreamFromSource ok %d/%d size %zu/%zu\n", what, ok3, ok2, z.size(), st.size());
+    }
     // LZ10 は SD から少しずつ読む展開（ファイル表用）も同じ結果。前後に余計なデータがあっても範囲だけ読む
     if (in.size() >= 4 && (in[0] & 7) == 1 && ok1) {
-        struct Mem : Source {
-            Bytes b;
-            bool Read(uint64_t o, void *p, size_t n) override { if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
-            uint64_t Size() override { return b.size(); }
-        } m;
+        Mem m;
         m.b.assign(7, 0xEE);
         m.b.insert(m.b.end(), in.begin(), in.end());
         m.b.insert(m.b.end(), 5, 0xEE);
