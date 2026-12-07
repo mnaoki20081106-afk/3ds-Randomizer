@@ -1569,7 +1569,7 @@ bool RemoveGenerated() {
 // テスト: 名前の表を書き出す（日本語化のためのファイルを取る。押した時だけ SD に書く）。どのゲームでも動く
 // RomFS（本体・更新データ）のルートにある fa を全部開き、text_dump/<base|update>/<fa の名前>/ に写す:
 //   - 文字の表（data/res/text/ とその下）
-//   - 名前の番号を持つ表（data/res/ の character・battle・skill・item・hackslash）
+//   - 名前の番号を持つ表（data/res/ の character・battle・skill・item・hackslash・quest・event・sys・legend・capsule・shop）
 // RomFS のルートの一覧は romfs.txt、全部のフォルダは folders.txt、写したファイルは list.txt
 namespace {
 struct DumpState {
@@ -1621,7 +1621,10 @@ bool DumpWanted(const std::string &d) {
     if (d.compare(0, res.size(), res) != 0) return false;
     const std::string rest = d.substr(res.size());
     if (rest.compare(0, 5, "text/") == 0) return true;   // 下のフォルダ（text/menu/ など）も
-    static const char *const kTables[] = {"character/", "battle/", "skill/", "item/", "hackslash/"};
+    // 表のフォルダ（下のフォルダは含めない）。quest・event・sys は初代の指名手配妖怪の表を探すため、
+    // legend・capsule・shop はランダム化で書き換える表の形を確かめるため
+    static const char *const kTables[] = {"character/", "battle/", "skill/", "item/", "hackslash/", "quest/", "event/", "sys/",
+                                          "legend/", "capsule/", "shop/"};
     for (const char *t : kTables) if (rest == t) return true;
     return false;
 }
