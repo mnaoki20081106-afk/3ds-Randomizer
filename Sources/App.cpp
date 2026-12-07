@@ -1511,7 +1511,7 @@ struct DumpState {
     std::string root;
     Progress *prog;
     SdSink *list, *folders;
-    unsigned files = 0, skipped = 0;
+    unsigned files = 0, skipped = 0, already = 0;
     u64 bytes = 0;
 };
 constexpr u64 kDumpTotal = 96ull << 20;
@@ -1520,8 +1520,10 @@ constexpr u32 kDumpFile = 8u << 20;
 // SD に書く（read(位置, 先, 大きさ)）。失敗したら消す
 bool DumpWrite(DumpState &st, const std::string &dir, const std::string &name, u32 size, const std::function<bool(u32, void *, u32)> &read) {
     if (size > kDumpFile || st.bytes + size > kDumpTotal) { st.skipped++; return false; }
-    SdMakeDirs(dir);
     const std::string path = dir + "/" + name;
+    // 前回書き出して、同じ大きさであるものは書き直さない（途中で止まったファイルは大きさが足りないので書き直す）
+    if (SdFileSize(path) == s64(size)) { st.already++; st.bytes += size; return true; }
+    SdMakeDirs(dir);
     SdDelete(path);
     Handle h;
     if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { st.skipped++; return false; }
@@ -1712,7 +1714,8 @@ void DumpTextEntry(MenuEntry *) {
             if (!DumpOneFa(st, fas[k].first, fas[k].second, e)) failed += "\n" + e + Utils::Format("（空きメモリ %u KB）", unsigned(ui::FreeHeapBytes() >> 10));
         }
         prog.Finish();
-        text = Utils::Format("fa %u 個から %u ファイル（%llu KB）を写しました", unsigned(fas.size()), st.files, (unsigned long long)(st.bytes >> 10)) +
+        text = Utils::Format("fa %u 個から %u ファイルを写しました（前回の分 %u ファイルはそのまま・全部で %llu KB）", unsigned(fas.size()), st.files,
+                             st.already, (unsigned long long)(st.bytes >> 10)) +
                (st.skipped ? Utils::Format("\n写さなかったもの: %u（大きすぎる・書けない）", st.skipped) : std::string()) +
                (failed.empty() ? std::string() : "\n読めなかった fa:" + failed) +
                "\n場所: " + root + "\nフォルダごと zip にして送ってください";

@@ -42,6 +42,50 @@ uint32_t Crc32(const char *s, size_t n) {
 }
 } // namespace
 
+// LZ10（方式 1）を、圧縮されたものを全部メモリに置かずに展開する（16KB ずつ読む）。
+// 展開したもの（out）だけをメモリに持つ。中身は Level5Decompress と同じ
+bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, Bytes &out) {
+    out.clear();
+    out.reserve(outSize);
+    uint8_t buf[16 * 1024];
+    uint64_t pos = 4, bufAt = 0;
+    size_t bufLen = 0;
+    auto get = [&](uint8_t &b) {
+        if (pos >= size) return false;
+        if (pos < bufAt || pos >= bufAt + bufLen) {
+            bufAt = pos;
+            bufLen = size_t(size - pos < sizeof buf ? size - pos : sizeof buf);
+            if (!src.Read(off + pos, buf, bufLen)) { bufLen = 0; return false; }
+        }
+        b = buf[pos - bufAt];
+        pos++;
+        return true;
+    };
+    int mask = 0, flags = 0;
+    while (out.size() < outSize) {
+        uint8_t b;
+        if (mask == 0) {
+            if (!get(b)) break;
+            flags = b;
+            mask = 0x80;
+        }
+        if ((flags & mask) == 0) {
+            if (!get(b)) break;
+            out.push_back(b);
+        } else {
+            uint8_t hi, lo;
+            if (!get(hi) || !get(lo)) break;
+            const int v = (hi << 8) | lo;
+            const size_t disp = (v & 0xFFF) + 1;
+            const int count = (v >> 12) + 3;
+            for (int k = 0; k < count && out.size() < outSize; k++)
+                if (out.size() >= disp) out.push_back(out[out.size() - disp]);
+        }
+        mask >>= 1;
+    }
+    return true;
+}
+
 bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> &keepNamesIn) {
     _src = &src;
     if (!src.Read(0, _header, sizeof _header) || RdU32(_header) != 0x30435241) {   // "ARC0"
@@ -76,6 +120,19 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
             }
             Bytes().swap(plain);
             if (!ReadBlock(src, off + 4, n, plain)) { error = std::string(what) + "を読めません"; return false; }
+            return true;
+        }
+        if ((head[0] & 7) == 1) {
+            // LZ10: 圧縮されたものは少しずつ読み、展開したものだけを持つ（妖怪ウォッチ3 のように表が大きい fa のため）
+            const uint32_t need = Level5Size(head);
+            if (!Room(size_t(need) + 4096)) {
+                char b[128];
+                std::snprintf(b, sizeof b, "%s: メモリが足りません（展開に約 %u KB 必要）", what, unsigned(need / 1024));
+                error = b;
+                return false;
+            }
+            Bytes().swap(plain);
+            if (!Lz10FromSource(src, off, size, need, plain)) { error = std::string(what) + "を展開できません"; return false; }
             return true;
         }
         if (!Room(size_t(size))) {

@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <random>
 #include "Level5Compress.hpp"
+#include "Arc0.hpp"
+#include <cstring>
 
 using namespace rnd;
 static int gFail = 0;
@@ -23,6 +25,20 @@ static void Same(const Bytes &in, const char *what) {
     });
     if (ok1 != ok2 || (ok1 && full != st)) {
         if (gFail++ < 10) std::printf("NG %s: ok %d/%d size %zu/%zu\n", what, ok1, ok2, full.size(), st.size());
+    }
+    // LZ10 は SD から少しずつ読む展開（ファイル表用）も同じ結果。前後に余計なデータがあっても範囲だけ読む
+    if (in.size() >= 4 && (in[0] & 7) == 1 && ok1) {
+        struct Mem : Source {
+            Bytes b;
+            bool Read(uint64_t o, void *p, size_t n) override { if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
+            uint64_t Size() override { return b.size(); }
+        } m;
+        m.b.assign(7, 0xEE);
+        m.b.insert(m.b.end(), in.begin(), in.end());
+        m.b.insert(m.b.end(), 5, 0xEE);
+        Bytes z;
+        if (!Lz10FromSource(m, 7, in.size(), Level5Size(in.data()), z) || z != full)
+            if (gFail++ < 10) std::printf("NG %s: Lz10FromSource size %zu/%zu\n", what, z.size(), full.size());
     }
 }
 // 4 KB 窓の貪欲な LZ10（本物の形）

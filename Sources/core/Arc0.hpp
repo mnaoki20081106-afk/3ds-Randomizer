@@ -38,6 +38,10 @@ struct Arc0Content {
     bool reserve = false;              // 後で大きくなっても入るよう、場所に余裕を取る（unique も兼ねる）
 };
 
+// LZ10（Level-5 の方式 1）を、src の off から size バイトを少しずつ読んで展開する（展開したものだけをメモリに持つ）。
+// 中身は Level5Decompress と同じ
+bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, Bytes &out);
+
 class Arc0 {
 public:
     static constexpr size_t RingNeed = 96 * 1024;   // 名前表を少しずつ展開する時に要るメモリの目安
