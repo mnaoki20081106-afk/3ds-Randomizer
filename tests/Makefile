@@ -5,8 +5,10 @@ SRC := $(CORE)/Inflate.cpp $(CORE)/Arc0.cpp $(CORE)/Level5Compress.cpp $(CORE)/X
 FLAGS := -std=gnu++20 -O1 -Wall -Wextra -Wno-unused -fno-exceptions -fno-rtti -I$(CORE)
 all:
 	mkdir -p out
+	$(CXX) $(FLAGS) stream_test.cpp $(SRC) -lz -o out/stream_test
+	out/stream_test
 	$(CXX) $(FLAGS) arc0_test.cpp $(SRC) -o out/arc0_test
-	for m in none lz10 zlib; do python3 make_arc0.py out/t_$$m.fa $$m && out/arc0_test out/t_$$m.fa out/t_$$m.out.fa || exit 1; done
+	for m in none lz10 zlib; do for l in normal dirsfirst badcrc dircrc0; do python3 make_arc0.py out/t_$$m.fa $$m $$l && out/arc0_test out/t_$$m.fa out/t_$$m.out.fa $$l || exit 1; done; done
 	$(CXX) $(FLAGS) yw2_test.cpp $(SRC) -o out/yw2_test
 	python3 make_yw2.py out/base.fa out/update.fa
 	out/yw2_test out/base.fa out/update.fa out/base.out.fa out/update.out.fa

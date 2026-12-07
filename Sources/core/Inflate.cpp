@@ -8,7 +8,6 @@ struct State {
     uint32_t bitbuf = 0;
     int bitcnt = 0;
     bool bad = false;
-    std::vector<uint8_t> *out = nullptr;
     int Bits(int need) {
         uint32_t v = bitbuf;
         while (bitcnt < need) {
@@ -61,11 +60,11 @@ const short kLExt[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3
 const short kDBase[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
 const short kDExt[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 
-bool Codes(State &s, const Huffman &lc, const Huffman &dc, size_t start) {
+template <class O> bool Codes(State &s, O &out, const Huffman &lc, const Huffman &dc) {
     for (;;) {
         int sym = Decode(s, lc);
         if (sym < 0) return false;
-        if (sym < 256) { s.out->push_back(uint8_t(sym)); continue; }
+        if (sym < 256) { out.Put(uint8_t(sym)); continue; }
         if (sym == 256) return true;
         sym -= 257;
         if (sym >= 29) return false;
@@ -73,12 +72,11 @@ bool Codes(State &s, const Huffman &lc, const Huffman &dc, size_t start) {
         int ds = Decode(s, dc);
         if (ds < 0 || ds >= 30) return false;
         size_t dist = size_t(kDBase[ds] + s.Bits(kDExt[ds]));
-        if (s.bad || dist > s.out->size() - start) return false;
-        size_t from = s.out->size() - dist;
-        for (int i = 0; i < len; i++) s.out->push_back((*s.out)[from + i]);
+        if (s.bad || dist > out.Size()) return false;
+        for (int i = 0; i < len; i++) out.Put(out.Back(dist));
     }
 }
-bool Fixed(State &s, size_t start) {
+template <class O> bool Fixed(State &s, O &out) {
     static Huffman lc, dc;
     static bool ready = false;
     if (!ready) {
@@ -93,9 +91,9 @@ bool Fixed(State &s, size_t start) {
         Build(dc, l, 30);
         ready = true;
     }
-    return Codes(s, lc, dc, start);
+    return Codes(s, out, lc, dc);
 }
-bool Dynamic(State &s, size_t start) {
+template <class O> bool Dynamic(State &s, O &out) {
     static const short order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
     int nlen = s.Bits(5) + 257, ndist = s.Bits(5) + 1, ncode = s.Bits(4) + 4;
     if (s.bad || nlen > 286 || ndist > 30) return false;
@@ -121,14 +119,12 @@ bool Dynamic(State &s, size_t start) {
     }
     if (lengths[256] == 0) return false;
     if (!Build(lc, lengths, nlen) || !Build(dc, lengths + nlen, ndist)) return false;
-    return Codes(s, lc, dc, start);
+    return Codes(s, out, lc, dc);
 }
 } // namespace
 
-bool Inflate(const uint8_t *in, size_t len, std::vector<uint8_t> &out) {
+template <class O> bool InflateTo(const uint8_t *in, size_t len, O &out) {
     State s{in, len};
-    s.out = &out;
-    size_t start = out.size();
     int last;
     do {
         last = s.Bits(1);
@@ -143,14 +139,33 @@ bool Inflate(const uint8_t *in, size_t len, std::vector<uint8_t> &out) {
             unsigned nc = in[s.pos + 2] | (in[s.pos + 3] << 8);
             s.pos += 4;
             if (n != (~nc & 0xffff) || s.pos + n > len) return false;
-            out.insert(out.end(), in + s.pos, in + s.pos + n);
+            for (unsigned k = 0; k < n; k++) out.Put(in[s.pos + k]);
             s.pos += n;
             ok = true;
-        } else if (type == 1) ok = Fixed(s, start);
-        else if (type == 2) ok = Dynamic(s, start);
+        } else if (type == 1) ok = Fixed(s, out);
+        else if (type == 2) ok = Dynamic(s, out);
         else ok = false;
         if (!ok || s.bad) return false;
     } while (!last);
     return true;
 }
+} // namespace rnd
+
+namespace rnd {
+namespace {
+struct VecOut {
+    std::vector<uint8_t> &v;
+    size_t start;
+    void Put(uint8_t b) { v.push_back(b); }
+    size_t Size() const { return v.size() - start; }
+    uint8_t Back(size_t dist) const { return v[v.size() - dist]; }
+};
+} // namespace
+
+bool Inflate(const uint8_t *in, size_t len, std::vector<uint8_t> &out) {
+    VecOut o{out, out.size()};
+    return InflateTo(in, len, o);
+}
+
+bool InflateStream(const uint8_t *in, size_t len, InflateOut &out) { return InflateTo(in, len, out); }
 } // namespace rnd

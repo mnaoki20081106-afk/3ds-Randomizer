@@ -7,4 +7,13 @@
 namespace rnd {
 // in の deflate データを展開して out の後ろに足す。壊れていれば false
 bool Inflate(const uint8_t *in, size_t len, std::vector<uint8_t> &out);
+
+// 全体を配列に持たずに展開する先。直前 32 KB を Back で引ければよい
+struct InflateOut {
+    virtual void Put(uint8_t b) = 0;
+    virtual size_t Size() const = 0;               // これまでに出した大きさ
+    virtual uint8_t Back(size_t dist) const = 0;   // dist バイト前（1..32768、Size 以下）
+    virtual ~InflateOut() = default;
+};
+bool InflateStream(const uint8_t *in, size_t len, InflateOut &out);
 }

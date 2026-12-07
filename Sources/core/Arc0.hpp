@@ -40,6 +40,7 @@ struct Arc0Content {
 
 class Arc0 {
 public:
+    static constexpr size_t RingNeed = 96 * 1024;   // 名前表を少しずつ展開する時に要るメモリの目安
     // 表を読む。失敗したら false（error に理由）。
     // メモリ節約のため、名前表はフォルダ名と keepNamesIn のフォルダのファイル名だけを残して捨てる。
     // ファイルは名前の CRC32（ファイル表にある）で探す。CRC が名前と合わない fa なら、名前を全部残す
@@ -78,6 +79,8 @@ private:
     int FindDir(const std::string &dir) const;
     int FindInDir(int dir, uint32_t crc, const char *name) const;
     const char *NameIn(int dir, uint32_t nameOffsetInFolder) const;   // 残していなければ nullptr
+    bool ScanNames(const Bytes &raw, const std::vector<std::string> &keepNamesIn, std::string &error);
+    void SortDirs();
 
     Source *_src = nullptr;
     uint8_t _header[0x48] = {};

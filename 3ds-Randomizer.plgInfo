@@ -3,7 +3,7 @@ Author: mnaoki20081106-afk
 Version: # Plugin version
     Major: 0
     Minor: 2
-    Revision: 33
+    Revision: 34
 
 Targets: # Low TitleId of games which are compatibles with this plugin (0 for all)
 

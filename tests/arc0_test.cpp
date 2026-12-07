@@ -19,11 +19,50 @@ struct FileSink : Sink {
 };
 #define CHECK(c) do { if (!(c)) { std::printf("NG: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
 
+// 名前表を少しずつ展開して読んだ結果が、全部展開して読んだ結果（前のやり方）と同じか
+static std::vector<size_t> gAsked;
+static int SameAsFull(const char *path, const std::vector<std::string> &keep, bool streamed) {
+    std::string err;
+    FileSource s1(path), s2(path);
+    Arc0 a, b;
+    gAsked.clear();
+    MemCheck() = [](size_t n) { gAsked.push_back(n); return true; };
+    CHECK(a.Open(s1, err, keep));
+    MemCheck() = nullptr;
+    // 少しずつ展開できた時は、その後に全部展開する確保をしない（できない並びの時だけ全部展開に戻る）
+    CHECK(!gAsked.empty() && (gAsked.back() == Arc0::RingNeed) == streamed);
+    MemCheck() = [](size_t n) { return n != Arc0::RingNeed; };   // 少しずつ展開する方を使わせない
+    const bool ok = b.Open(s2, err, keep);
+    MemCheck() = nullptr;
+    CHECK(ok);
+    CHECK(a.CrcLookup() == b.CrcLookup());
+    CHECK(a.Folders() == b.Folders());
+    CHECK(a.FileCount() == b.FileCount());
+    for (size_t i = 0; i < a.FileCount(); i++) {
+        CHECK(a.PathOf(int(i)) == b.PathOf(int(i)));
+        CHECK(a.Find(a.PathOf(int(i))) == b.Find(b.PathOf(int(i))));
+    }
+    for (const std::string &d : a.Folders()) CHECK(a.ListFolder(d) == b.ListFolder(d));
+    return 0;
+}
+
 int main(int argc, char **argv) {
     std::string err;
+    const std::string layout = argc > 3 ? argv[3] : "normal";
+    const bool streamed = layout == "normal" || layout == "dircrc0";
+    if (SameAsFull(argv[1], {"data/res/map/t101d01/"}, streamed) ||
+        SameAsFull(argv[1], {"data/res/shop/", "data/res/map/t101d01/", "nothing/"}, streamed) || SameAsFull(argv[1], {}, streamed))
+        return 1;
     FileSource src(argv[1]);
     Arc0 a;
     CHECK(a.Open(src, err, {"data/res/map/t101d01/"}));
+    if (layout == "badcrc") {   // CRC が合わない fa は名前を全部残して名前で探す
+        CHECK(!a.CrcLookup());
+        CHECK(a.Find("/data/res/character/chara_base_0.04c.cfg.bin") >= 0);
+        CHECK(a.ListFolder("data/res/character/").size() == 2);
+        std::printf("OK %s %s\n", argv[1], layout.c_str());
+        return 0;
+    }
     CHECK(a.CrcLookup());   // 名前を捨てて CRC で探している
     CHECK(a.FileCount() == 6);
     int idx = a.Find("/data/res/character/chara_base_0.04c.cfg.bin");
@@ -65,6 +104,6 @@ int main(int argc, char **argv) {
         if (int(j) != s2) CHECK(b2.FileAt(int(j)).offset != b2.FileAt(s2).offset);
         if (int(j) != c2) CHECK(b2.FileAt(int(j)).offset != b2.FileAt(c2).offset);
     }
-    std::printf("OK %s\n", argv[1]);
+    std::printf("OK %s %s\n", argv[1], layout.c_str());
     return 0;
 }

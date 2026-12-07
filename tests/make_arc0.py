@@ -28,25 +28,36 @@ files={
 }
 seen={}
 mode=sys.argv[2] if len(sys.argv)>2 else 'none'
+# 名前表の並びの変え方: normal / dirsfirst（フォルダ名を全部先に）/ badcrc（CRC が合わない）/ dircrc0（フォルダの CRC が違う）
+layout=sys.argv[3] if len(sys.argv)>3 else 'normal'
 comp={'none':none,'lz10':lz10,'zlib':zl}[mode]
 dirs={}
 for p in files:
     d=p[:p.rfind('/')+1] if '/' in p else ''
     dirs.setdefault(d,[]).append(p[len(d):])
 names=bytearray(); dent=[]; fent=[]; data=bytearray(); fidx=0
+dstart={}
+if layout=='dirsfirst':
+    for d in sorted(dirs): dstart[d]=len(names); names+=d.encode()+b'\0'
 for d in sorted(dirs):
-    dn=d.encode()+b'\0'; start=len(names); names+=dn
-    fl=sorted(dirs[d]); local=[]; noff=0
+    dn=d.encode()+b'\0'
+    if layout=='dirsfirst': start=dstart[d]; dn=b''
+    else: start=len(names); names+=dn
+    fstart=len(names); fl=sorted(dirs[d]); local=[]; noff=0
     for f in fl:
         nb=f.encode()+b'\0'; names+=nb
         content=files[d+f]
         if content in seen:   # 同じ中身は同じ位置を使う（本物の fa にもありうる）
             local.append((crc(f),noff,seen[content],len(content))); noff+=len(nb); continue
         seen[content]=len(data)
-        local.append((crc(f),noff,len(data),len(content))); noff+=len(nb)
+        c=crc(f)
+        if layout=='badcrc' and f.startswith('chara_base'): c^=1
+        local.append((c,noff,len(data),len(content))); noff+=len(nb)
         data+=content
         while len(data)%4: data.append(0)
-    dent.append((crc(d) or 0xffffffff,0,0,fidx,len(fl),start+len(dn),start))
+    dc=crc(d) or 0xffffffff
+    if layout=='dircrc0': dc^=0x1234567
+    dent.append((dc,0,0,fidx,len(fl),fstart,start))
     fidx+=len(fl); fent+=sorted(local)
 dent.sort()
 dirb=comp(b''.join(struct.pack('<IHhHhii',*e) for e in dent))

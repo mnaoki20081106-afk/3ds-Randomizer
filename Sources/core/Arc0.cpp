@@ -1,6 +1,8 @@
 #include "Arc0.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <functional>
 #include "Level5Compress.hpp"
 
 namespace rnd {
@@ -97,9 +99,19 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
             if (idx < fileCount) _fileDir[idx] = uint16_t(di);
         }
 
-    // 名前表: 展開して、フォルダ名と、残すフォルダのファイル名だけを取り出し、全ファイルの CRC を確かめてから捨てる
+    // 名前表: 全体（展開すると数百 KB）をメモリに持たず、展開しながら必要な名前だけを拾う。
+    // フォルダ名と、残すフォルダのファイル名だけを取り出し、全ファイルの CRC を確かめる
+    const uint64_t nameSize = _dataOffset - _nameOff;
+    Bytes raw;
+    if (nameSize < 4 || !Room(size_t(nameSize))) { error = "名前表: メモリが足りません"; return false; }
+    if (!ReadBlock(src, _nameOff, nameSize, raw)) { error = "名前表を読めません"; return false; }
+    error.clear();
+    if (Room(RingNeed) && ScanNames(raw, keepNamesIn, error)) return true;
+    if (!error.empty()) return false;
+    // 名前の並びが想定と違う、または CRC が合わない fa: 全部展開する（CRC が合わない時は名前を全部残す）
+    Bytes().swap(raw);
     Bytes names;
-    if (!readTable(_nameOff, _dataOffset - _nameOff, names, "名前表")) return false;
+    if (!readTable(_nameOff, nameSize, names, "名前表")) return false;
     _dirNameBlob.clear();
     _dirNameAt.assign(dirCount, 0);
     _keptNames.clear();
@@ -126,11 +138,185 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     }
     if (_crcOk) Bytes().swap(names);
     else _names = std::move(names);   // CRC で探せないので、名前を全部残す
+    SortDirs();
+    return true;
+}
 
+void Arc0::SortDirs() {
+    const int dirCount = int(_dirs.size());
     _dirSorted.resize(dirCount);
     for (int i = 0; i < dirCount; i++) _dirSorted[i] = uint16_t(i);
     std::sort(_dirSorted.begin(), _dirSorted.end(),
               [&](uint16_t a, uint16_t b) { return std::strcmp(_dirNameBlob.c_str() + _dirNameAt[a], _dirNameBlob.c_str() + _dirNameAt[b]) < 0; });
+}
+
+namespace {
+// 名前表を展開しながら、欲しい位置から始まる文字列（\0 まで）を拾う。
+// next(off, tag) は欲しい位置を小さい順に返す（終われば false）。順になっていなければ ordered=false にする。
+// done(tag, 文字列, \0 で終わっていたか)。表の外の位置は空の文字列（\0 で終わっていない扱い）
+bool ScanStrings(const Bytes &raw, const std::function<bool(uint64_t &, int64_t &)> &next,
+                 const std::function<void(int64_t, const std::string &, bool)> &done, bool &ordered) {
+    struct P {
+        uint64_t off;
+        int64_t tag;
+    };
+    std::vector<P> pending;
+    std::string buf;
+    uint64_t pos = 0, nOff = 0;
+    int64_t nTag = 0;
+    ordered = true;
+    bool have = next(nOff, nTag);
+    auto advance = [&]() {
+        const uint64_t prev = nOff;
+        have = next(nOff, nTag);
+        if (have && nOff < prev) { ordered = false; have = false; }
+    };
+    auto finish = [&](bool terminated) {
+        for (const P &q : pending) done(q.tag, buf.substr(size_t(q.off - pending[0].off)), terminated);
+        pending.clear();
+        buf.clear();
+    };
+    auto sink = [&](const uint8_t *p, size_t len) {
+        for (size_t i = 0; i < len && ordered; i++, pos++) {
+            while (have && nOff == pos) {
+                pending.push_back({nOff, nTag});
+                advance();
+            }
+            if (pending.empty()) continue;
+            if (p[i] == 0) finish(true);
+            else buf += char(p[i]);
+        }
+    };
+    if (!Level5DecompressStream(raw.data(), raw.size(), sink)) return false;
+    if (!ordered) return true;
+    finish(false);
+    while (have) {
+        done(nTag, std::string(), false);
+        advance();
+    }
+    return true;
+}
+
+uint64_t AbsOff(int32_t start, uint32_t add) { return start < 0 ? UINT64_MAX : uint64_t(start) + add; }
+} // namespace
+
+// 名前表を展開しながら読む（全体を持たない）。名前の並びが想定（フォルダごとにまとまっている）と違う、
+// または CRC が合わない時は false（error は空）。展開できない時は false で error に理由
+bool Arc0::ScanNames(const Bytes &raw, const std::vector<std::string> &keepNamesIn, std::string &error) {
+    const int dirCount = int(_dirs.size());
+    const size_t fileCount = FileCount();
+    const uint64_t tableSize = Level5Size(raw.data());
+    _dirNameBlob.clear();
+    _dirNameAt.assign(dirCount, 0);
+    _keptNames.clear();
+    _crcOk = true;
+
+    // 残すフォルダは、フォルダ表の CRC で見当をつけて最初の 1 回で拾う（名前が分かってから確かめる）
+    std::vector<uint32_t> keepCrc;
+    for (const std::string &keep : keepNamesIn) {
+        const std::string k = Normalize(keep);
+        keepCrc.push_back(Crc32(k.data(), k.size()));
+    }
+    struct Kept {
+        int dir;
+        Bytes names;
+        bool ok;
+    };
+    std::vector<Kept> kept;
+    auto keptOf = [&](int di) -> Kept * {
+        for (Kept &k : kept)
+            if (k.dir == di) return &k;
+        return nullptr;
+    };
+    auto store = [&](Kept &k, uint32_t at, const std::string &n, bool terminated) {
+        if (!terminated || uint64_t(at) + n.size() + 1 > tableSize) { k.ok = false; return; }
+        if (k.names.size() < at + n.size() + 1) k.names.resize(at + n.size() + 1, 0);
+        std::memcpy(k.names.data() + at, n.data(), n.size());
+    };
+
+    // フォルダの順（名前の位置の順）
+    std::vector<uint16_t> order(dirCount);
+    for (int i = 0; i < dirCount; i++) order[i] = uint16_t(i);
+    auto first = [&](int di) { return std::min(AbsOff(_dirs[di].dirNameStart, 0), AbsOff(_dirs[di].fileNameStart, 0)); };
+    std::sort(order.begin(), order.end(), [&](uint16_t a, uint16_t b) { return first(a) < first(b); });
+
+    // 1 フォルダ分の欲しい位置（フォルダ名 + ファイル名）を作って、小さい順に返す
+    std::vector<std::pair<uint64_t, int64_t>> cur;
+    size_t curAt = 0, nextDir = 0;
+    auto build = [&](int di, bool withDirName) {
+        cur.clear();
+        curAt = 0;
+        const Arc0Dir &d = _dirs[di];
+        if (withDirName) cur.push_back({AbsOff(d.dirNameStart, 0), -1 - int64_t(di)});
+        for (int k = 0; k < d.fileCount; k++) {
+            const size_t idx = size_t(d.firstFileIndex) + k;
+            if (idx >= fileCount) break;
+            cur.push_back({AbsOff(d.fileNameStart, FileAt(int(idx)).nameOffsetInFolder), (int64_t(di) << 32) | int64_t(idx)});
+        }
+        std::stable_sort(cur.begin(), cur.end(), [](const std::pair<uint64_t, int64_t> &a, const std::pair<uint64_t, int64_t> &b) {
+            return a.first < b.first;
+        });
+    };
+    auto next = [&](uint64_t &off, int64_t &tag) {
+        while (curAt >= cur.size()) {
+            if (nextDir >= order.size()) return false;
+            build(order[nextDir++], true);
+        }
+        off = cur[curAt].first;
+        tag = cur[curAt].second;
+        curAt++;
+        return true;
+    };
+    std::vector<bool> nameDone(dirCount, false);
+    auto done = [&](int64_t tag, const std::string &n, bool terminated) {
+        if (tag < 0) {
+            const int di = int(-1 - tag);
+            if (nameDone[di]) return;
+            nameDone[di] = true;
+            _dirNameAt[di] = uint32_t(_dirNameBlob.size());
+            _dirNameBlob += n;
+            _dirNameBlob += '\0';
+            return;
+        }
+        const int di = int(tag >> 32);
+        const int idx = int(tag & 0xFFFFFFFF);
+        const Arc0File f = FileAt(idx);
+        if (Crc32(n.data(), n.size()) != f.crc32) _crcOk = false;
+        if (std::find(keepCrc.begin(), keepCrc.end(), _dirs[di].crc32) != keepCrc.end()) {
+            Kept *k = keptOf(di);
+            if (!k) {
+                kept.push_back({di, Bytes(), true});
+                k = &kept.back();
+            }
+            store(*k, f.nameOffsetInFolder, n, terminated);
+        }
+    };
+    bool ordered = true;
+    if (!ScanStrings(raw, next, done, ordered)) { error = "名前表を展開できません"; return false; }
+    if (!ordered || !_crcOk) return false;
+    SortDirs();
+
+    // 残すフォルダを名前で確かめる。CRC の見当で拾えていなければ、そのフォルダだけもう一度展開して拾う
+    for (const std::string &keep : keepNamesIn) {
+        const int di = FindDir(Normalize(keep));
+        if (di < 0) continue;
+        bool listed = false;
+        for (const auto &k : _keptNames) listed |= k.first == di;
+        if (listed) continue;
+        Kept *k = keptOf(di);
+        Kept again{di, Bytes(), true};
+        if (!k) {
+            build(di, false);
+            nextDir = order.size();
+            auto add = [&](int64_t tag, const std::string &n, bool terminated) {
+                store(again, FileAt(int(tag & 0xFFFFFFFF)).nameOffsetInFolder, n, terminated);
+            };
+            bool ord = true;
+            if (!cur.empty() && !ScanStrings(raw, next, add, ord)) { error = "名前表を展開できません"; return false; }
+            k = &again;
+        }
+        if (k->ok) _keptNames.emplace_back(di, std::move(k->names));
+    }
     return true;
 }
 
