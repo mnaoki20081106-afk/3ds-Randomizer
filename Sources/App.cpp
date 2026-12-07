@@ -677,6 +677,8 @@ void Save() {
     SaveText(kSettingsFile, s);
 }
 
+bool HasSettings() { return File::Exists(kSettingsFile); }
+
 const Item *Items() { return kItems; }
 int ItemCount() { return kItemCount; }
 const char *const kTabNames[4] = {"特性 (1)", "特性 (2)", "野生エリア", "その他"};

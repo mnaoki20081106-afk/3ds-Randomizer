@@ -30,21 +30,28 @@ void OnProcessEvent(Process::Event event) {
         Updater::Shutdown();
 }
 
+static const char *RandomizerName() { return App::HasSettings() ? "ランダマイザー（設定済）" : "ランダマイザー（未設定）"; }
+
+// 未設定なら設定画面へ。設定済なら「設定して生成」か「今の設定で再生成」を選ぶ
+static void RandomizerEntry(MenuEntry *entry) {
+    if (App::HasSettings()) {
+        Keyboard kb("ランダマイザー（設定済）\n\n設定して生成: 設定画面を開く（START で生成）\n今の設定で再生成: 前回の設定（settings.txt）のまま fa を作る",
+                    {"設定して生成", "今の設定で再生成"});
+        const int choice = kb.Open();
+        if (choice == 0) App::OpenScreenEntry(entry);
+        else if (choice == 1) App::GenerateEntry(entry);
+    } else App::OpenScreenEntry(entry);
+    entry->Name() = RandomizerName();
+}
+
 static void InitMenu(PluginMenu &menu) {
-    menu += new MenuEntry("ランダマイザー（設定して生成）", nullptr, App::OpenScreenEntry,
+    menu += new MenuEntry(RandomizerName(), nullptr, RandomizerEntry,
                           "元の exe と同じ項目を選んで、ランダム化した yw2_a.fa を作る。\n"
                           "作った fa は Luma の LayeredFS の場所に置くので、起動し直せばそのまま遊べる。\n"
-                          "L/R でタブ、↑↓で項目、←→で値、START で生成");
-    menu += new MenuEntry("今の設定ですぐ生成", nullptr, App::GenerateEntry,
-                          "設定画面を開かずに、前回の設定（settings.txt）で fa を作る");
-    menu += new MenuEntry("ランダム化を保存", nullptr, [](MenuEntry *) { App::SaveSlotEntry(); },
-                          "今の fa のランダム化を、スロット 1〜10 に名前を付けて保存する。\n"
-                          "ゲームの元の fa と比べて、違う所だけを /luma/plugins/0004000000155100/saves/ に書く");
-    menu += new MenuEntry("保存したランダム化に戻す", nullptr, [](MenuEntry *) { App::RestoreSlotEntry(); },
-                          "保存したスロットのランダム化に、SD の fa を戻す（fa の書き直しはしない）。\n"
-                          "ランダム化の内容（random_log.txt）も戻る");
-    menu += new MenuEntry("保存したランダム化の管理", nullptr, [](MenuEntry *) { App::ManageSlotEntry(); },
-                          "保存したスロットの名前を変える・詳しく見る（日時・シード・版）・消す");
+                          "設定済なら「今の設定で再生成」も選べる（設定画面を開かずに前回の設定で作る）。\n"
+                          "設定画面: L/R でタブ、↑↓で項目、←→で値、START で生成");
+    menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
+                          "/luma/titles/ に置いた yw2_a.fa を消して、元のゲームに戻す");
     menu += new MenuEntry("ランダム化の結果を検索（ネタバレ注意）", nullptr, [](MenuEntry *) { App::SearchEntry(); },
                           "ランダム化した妖怪を、種族・ランク・レア・レジェンド・名前・技・スキル・ドロップ・進化で探す。\n"
                           "注意: 結果を見ると、ゲームの面白さを損ねる可能性があります。\n"
@@ -53,8 +60,17 @@ static void InitMenu(PluginMenu &menu) {
                           "v0.2.21 までに作った fa で、妖術が 999 ダメージになるバグを直す。\n"
                           "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
                           "作り直さないので、今のセーブデータのまま遊べる");
-    menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
-                          "/luma/titles/ に置いた yw2_a.fa を消して、元のゲームに戻す");
+
+    MenuFolder *slots = new MenuFolder("ランダム化保存", "今のランダム化をスロット 1〜10 に保存・戻す・管理する");
+    *slots += new MenuEntry("ランダム化を保存", nullptr, [](MenuEntry *) { App::SaveSlotEntry(); },
+                            "今の fa のランダム化を、スロット 1〜10 に名前を付けて保存する。\n"
+                            "ゲームの元の fa と比べて、違う所だけを /luma/plugins/0004000000155100/saves/ に書く");
+    *slots += new MenuEntry("保存したランダム化に戻す", nullptr, [](MenuEntry *) { App::RestoreSlotEntry(); },
+                            "保存したスロットのランダム化に、SD の fa を戻す（fa の書き直しはしない）。\n"
+                            "ランダム化の内容（random_log.txt）も戻る");
+    *slots += new MenuEntry("保存したランダム化の管理", nullptr, [](MenuEntry *) { App::ManageSlotEntry(); },
+                            "保存したスロットの名前を変える・詳しく見る（日時・シード・版）・消す");
+    menu += slots;
 
     MenuFolder *test = new MenuFolder("テスト");
     *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
@@ -64,8 +80,8 @@ static void InitMenu(PluginMenu &menu) {
                            "確認ダイアログを出して、はいなら HOME メニューに戻る（fa を作った後に使う処理）");
     menu += test;
 
-    MenuFolder *settings = new MenuFolder("設定");
-    *settings += new MenuEntry("3gxを更新", nullptr, Updater::Run,
+    MenuFolder *settings = new MenuFolder("CTRPF設定", "プラグイン（3gx）そのものの設定。ランダマイザーの設定は「ランダマイザー」から");
+    *settings += new MenuEntry("3gxの更新", nullptr, Updater::Run,
                                std::string("GitHub Releases から最新版を取得して差し替える\n今のバージョン: ") + PLUGIN_VERSION);
     menu += settings;
 }

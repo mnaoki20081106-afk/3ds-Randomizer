@@ -9,6 +9,8 @@ namespace App {
     // 今の設定（settings.txt から読む。変えたら Save）
     rnd::Options &Opt();
     void Save();
+    // settings.txt があるか（一度でも設定した・生成した）
+    bool HasSettings();
 
     // 設定の項目（画面と settings.txt で共通）
     enum class Kind { Mode3, Stat3, Rand2, Check, Percent };

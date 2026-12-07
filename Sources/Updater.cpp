@@ -1,4 +1,4 @@
-// 「3gxを更新」: 外付けアップデーター（ext/updater.bin）を押した時だけ読み込んで動かす。
+// 「3gxの更新」: 外付けアップデーター（ext/updater.bin）を押した時だけ読み込んで動かす。
 // 通信（curl / mbedTLS）は 3gx に入れない（常に約 650 KB 使っていた）。終わったら借りたメモリを全部返す
 #include "Updater.hpp"
 #include <3ds.h>
