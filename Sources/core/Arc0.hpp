@@ -41,6 +41,8 @@ struct Arc0Content {
 class Arc0 {
 public:
     static constexpr size_t RingNeed = 96 * 1024;   // 名前表を少しずつ展開する時に要るメモリの目安
+    // テスト用: 名前表を必ず全部展開する（前のやり方と結果を比べる）
+    static bool &ForceFullNames() { static bool f = false; return f; }
     // 表を読む。失敗したら false（error に理由）。
     // メモリ節約のため、名前表はフォルダ名と keepNamesIn のフォルダのファイル名だけを残して捨てる。
     // ファイルは名前の CRC32（ファイル表にある）で探す。CRC が名前と合わない fa なら、名前を全部残す

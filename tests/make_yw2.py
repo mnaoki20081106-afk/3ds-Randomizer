@@ -87,6 +87,7 @@ base_files = {
     'data/res/map/t131g00/t131g00.pck': t131,
     'data/res/text/chara_text_ja.cfg.bin': b'text' * 100,
     'data/big.bin': bytes(range(256)) * 4000,
+    'data/res/map/common/common_obj.bin': b'COMMON' * 20,   # 実物と同じく、フォルダ名と同じ .pck が無いマップのフォルダ
 }
 # ---- 大きさを実機に近づける ----
 rng = random.Random(20241106)

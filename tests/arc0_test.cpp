@@ -31,9 +31,19 @@ static int SameAsFull(const char *path, const std::vector<std::string> &keep, bo
     MemCheck() = nullptr;
     // 少しずつ展開できた時は、その後に全部展開する確保をしない（できない並びの時だけ全部展開に戻る）
     CHECK(!gAsked.empty() && (gAsked.back() == Arc0::RingNeed) == streamed);
-    MemCheck() = [](size_t n) { return n != Arc0::RingNeed; };   // 少しずつ展開する方を使わせない
+    Arc0::ForceFullNames() = true;   // 少しずつ展開する方を使わせない
     const bool ok = b.Open(s2, err, keep);
-    MemCheck() = nullptr;
+    Arc0::ForceFullNames() = false;
+    // 少しずつ展開するメモリも無い時は、全部展開しようとせず（もっと要るので）分かる理由で断る
+    {
+        FileSource s3(path);
+        Arc0 c;
+        std::string e3;
+        MemCheck() = [](size_t n) { return n != Arc0::RingNeed; };
+        const bool ok3 = c.Open(s3, e3, keep);
+        MemCheck() = nullptr;
+        CHECK(!ok3 && e3.find("少しずつ") != std::string::npos);
+    }
     CHECK(ok);
     CHECK(a.CrcLookup() == b.CrcLookup());
     CHECK(a.Folders() == b.Folders());

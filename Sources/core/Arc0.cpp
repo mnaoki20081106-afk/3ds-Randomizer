@@ -63,7 +63,22 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     // 表を読むのに要るメモリ（圧縮されたもの + 展開したもの）があるか確かめてから読む
     auto readTable = [&](uint64_t off, uint64_t size, Bytes &plain, const char *what) {
         Bytes raw;
-        if (size < 4 || !Room(size_t(size))) { error = std::string(what) + ": メモリが足りません"; return false; }
+        uint8_t head[4];
+        if (size < 4 || !src.Read(off, head, 4)) { error = std::string(what) + "を読めません"; return false; }
+        if ((head[0] & 7) == 0) {
+            // 無圧縮（このプラグインが書いた fa のファイル表など）: 展開したものと同じなので、直接読む（2 つ分のメモリを使わない）
+            const uint64_t n = std::min<uint64_t>(Level5Size(head), size - 4);
+            if (!Room(size_t(n))) {
+                char b[128];
+                std::snprintf(b, sizeof b, "%s: メモリが足りません（約 %u KB 必要）", what, unsigned(n / 1024));
+                error = b;
+                return false;
+            }
+            Bytes().swap(plain);
+            if (!ReadBlock(src, off + 4, n, plain)) { error = std::string(what) + "を読めません"; return false; }
+            return true;
+        }
+        if (!Room(size_t(size))) { error = std::string(what) + ": メモリが足りません"; return false; }
         if (!ReadBlock(src, off, size, raw)) { error = std::string(what) + "を読めません"; return false; }
         const uint32_t need = Level5Size(raw.data());
         if (!Room(size_t(need) + 4096)) {
@@ -111,9 +126,10 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     _nameMode = 0;
     bool ordered = true;
     const bool room = Room(RingNeed);
-    if (room && ScanNames(raw, keepNamesIn, ordered, error)) return true;
+    if (room && !ForceFullNames() && ScanNames(raw, keepNamesIn, ordered, error)) return true;
     if (!error.empty()) return false;
-    _nameMode = !room ? 3 : ordered ? 2 : 1;
+    _nameMode = !room ? 3 : ForceFullNames() ? 1 : ordered ? 2 : 1;
+    if (!room) { error = "名前表: メモリが足りません（少しずつ展開するのに約 100 KB 必要）"; return false; }
     // 名前の並びが想定と違う、または CRC が合わない fa: 全部展開する（CRC が合わない時は名前を全部残す）
     Bytes().swap(raw);
     Bytes names;

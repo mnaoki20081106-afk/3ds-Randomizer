@@ -182,9 +182,10 @@ size_t FileStore::SizeOf(const std::string &path) const {
 
 void FileStore::MarkInPlace(const std::string &path) {
     const std::string key = Key(path);
-    if (std::find(_inPlaceKeys.begin(), _inPlaceKeys.end(), key) == _inPlaceKeys.end()) _inPlaceKeys.push_back(key);
     const int bi = _base.Find(key);
-    if (bi >= 0) _inPlaceBase.insert(bi);
+    if (bi < 0) return;   // 無いファイル（例: map/common/ には common.pck が無い）は数えない
+    if (std::find(_inPlaceKeys.begin(), _inPlaceKeys.end(), key) == _inPlaceKeys.end()) _inPlaceKeys.push_back(key);
+    _inPlaceBase.insert(bi);
     const int ui = _update ? _update->Find(key) : -1;
     if (ui >= 0) _inPlaceUpdate.insert(ui);
 }
