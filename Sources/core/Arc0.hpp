@@ -38,6 +38,23 @@ struct Arc0Content {
     bool reserve = false;              // 後で大きくなっても入るよう、場所に余裕を取る（unique も兼ねる）
 };
 
+// 大きな表を 64KB ずつに分けて持つ（ひとかたまりの大きな確保をしない。メモリが細切れでも読める）
+class ChunkBytes {
+public:
+    static constexpr size_t kChunk = 64 * 1024;   // 16 の倍数（ファイル表の 1 項目が 2 つにまたがらない）
+    size_t size() const { return _size; }
+    const uint8_t *At(size_t off) const { return _c[off / kChunk].data() + off % kChunk; }
+    uint8_t Get(size_t off) const { return *At(off); }
+    bool Push(uint8_t b);                         // 足りなければ false
+    bool Append(const uint8_t *p, size_t n);
+    void Truncate(size_t n);
+    void Clear() { std::vector<Bytes>().swap(_c); _size = 0; }
+
+private:
+    std::vector<Bytes> _c;
+    size_t _size = 0;
+};
+
 // LZ10（Level-5 の方式 1）を、src の off から size バイトを少しずつ読んで展開する（展開したものだけをメモリに持つ）。
 // 中身は Level5Decompress と同じ
 bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, Bytes &out);
@@ -74,7 +91,7 @@ public:
     std::string PathOf(int index) const;
     uint64_t DataOffset() const { return _dataOffset; }
     Arc0File FileAt(int index) const {
-        const uint8_t *p = _fileTable.data() + size_t(index) * 16;
+        const uint8_t *p = _fileTable.At(size_t(index) * 16);
         return {RdU32(p), RdU32(p + 4), RdU32(p + 8), RdU32(p + 12)};
     }
     Source *Src() const { return _src; }
@@ -103,7 +120,7 @@ private:
     uint64_t _dataOffset = 0;
     // フォルダ表・ハッシュ表・名前表の圧縮されたままのデータは持たない（書き出す時に元の fa から読み直す）
     std::vector<Arc0Dir> _dirs;
-    Bytes _fileTable;                   // 展開したファイル表そのまま（16 バイト x ファイル数）
+    ChunkBytes _fileTable;              // 展開したファイル表そのまま（16 バイト x ファイル数。64KB ずつ）
     std::string _dirNameBlob;           // フォルダ名を \0 区切りで
     std::vector<uint32_t> _dirNameAt;   // フォルダごとの _dirNameBlob の位置
     std::vector<uint16_t> _dirSorted;   // 名前順のフォルダ番号（二分探索用）

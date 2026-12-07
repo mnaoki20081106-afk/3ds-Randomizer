@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     CHECK(a.CrcLookup());   // 名前を捨てて CRC で探している
-    CHECK(a.FileCount() == 6);
+    CHECK(a.FileCount() == 6 + 4200);
     int idx = a.Find("/data/res/character/chara_base_0.04c.cfg.bin");
     CHECK(idx >= 0);
     Bytes b;
@@ -83,6 +83,15 @@ int main(int argc, char **argv) {
     CHECK(a.ListFolder("data/res/map/t101d01/").size() == 1);
     CHECK(a.Find("yw2_root.bin") >= 0);
     CHECK(a.ListFolder("data/res/character/").empty());   // 名前を残していないフォルダ
+    // ファイル表の 64KB の区切り（4096 個目）をまたいでも、全部のファイルが読める
+    for (int i = 0; i < 4200; i++) {
+        char p[48], want[8];
+        std::snprintf(p, sizeof p, "data/res/many/f%04d.bin", i);
+        std::snprintf(want, sizeof want, "%d", i % 50);
+        const int k = a.Find(p);
+        Bytes c;
+        CHECK(k >= 0 && a.ReadFile(k, c) && std::string(c.begin(), c.end()) == want);
+    }
 
     Bytes repl(1001, 0xAB);   // 大きさが変わる（途中のファイルが広がるので、後ろがずれる）
     // 共有しているショップの片方を変える → もう片方はそのまま。pck は共有させない印だけ

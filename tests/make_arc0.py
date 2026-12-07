@@ -26,6 +26,8 @@ files={
  'data/res/shop/shop_copy.cfg.bin': b'shop'*30,   # 上と同じ中身（データを共有させる）
  'yw2_root.bin': b'root',
 }
+# ファイル表（16 バイト x ファイル数）が 64KB の区切り（4096 個）をまたぐように、小さいファイルを足す
+for i in range(4200): files['data/res/many/f%04d.bin' % i] = b'%d' % (i % 50)
 seen={}
 mode=sys.argv[2] if len(sys.argv)>2 else 'none'
 # 名前表の並びの変え方: normal / dirsfirst（フォルダ名を全部先に）/ badcrc（CRC が合わない）/ dircrc0（フォルダの CRC が違う）

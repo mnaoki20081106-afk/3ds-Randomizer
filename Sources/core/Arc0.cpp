@@ -42,11 +42,34 @@ uint32_t Crc32(const char *s, size_t n) {
 }
 } // namespace
 
-// LZ10（方式 1）を、圧縮されたものを全部メモリに置かずに展開する（16KB ずつ読む）。
-// 展開したもの（out）だけをメモリに持つ。中身は Level5Decompress と同じ
-bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, Bytes &out) {
-    out.clear();
-    out.reserve(outSize);
+bool ChunkBytes::Push(uint8_t b) {
+    if (_size % kChunk == 0) {
+        if (_size / kChunk == _c.size()) {
+            if (!Room(kChunk)) return false;
+            _c.emplace_back();
+            _c.back().reserve(kChunk);
+        }
+    }
+    _c[_size / kChunk].push_back(b);
+    _size++;
+    return true;
+}
+bool ChunkBytes::Append(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++) if (!Push(p[i])) return false;
+    return true;
+}
+void ChunkBytes::Truncate(size_t n) {
+    if (n >= _size) return;
+    _c.resize((n + kChunk - 1) / kChunk);
+    if (!_c.empty()) _c.back().resize(n - (_c.size() - 1) * kChunk);
+    _size = n;
+    if (_c.size() * kChunk > _size && !_c.empty()) { _c.back().shrink_to_fit(); }
+}
+
+namespace {
+// LZ10 の本体: 圧縮されたものを src から 16KB ずつ読み、put(b) / back(disp) / size() で書く
+template <class Out>
+bool Lz10Core(Source &src, uint64_t off, uint64_t size, uint32_t outSize, Out &out) {
     uint8_t buf[16 * 1024];
     uint64_t pos = 4, bufAt = 0;
     size_t bufLen = 0;
@@ -62,7 +85,7 @@ bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, 
         return true;
     };
     int mask = 0, flags = 0;
-    while (out.size() < outSize) {
+    while (out.Size() < outSize) {
         uint8_t b;
         if (mask == 0) {
             if (!get(b)) break;
@@ -71,19 +94,41 @@ bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, 
         }
         if ((flags & mask) == 0) {
             if (!get(b)) break;
-            out.push_back(b);
+            if (!out.Put(b)) return false;
         } else {
             uint8_t hi, lo;
             if (!get(hi) || !get(lo)) break;
             const int v = (hi << 8) | lo;
             const size_t disp = (v & 0xFFF) + 1;
             const int count = (v >> 12) + 3;
-            for (int k = 0; k < count && out.size() < outSize; k++)
-                if (out.size() >= disp) out.push_back(out[out.size() - disp]);
+            for (int k = 0; k < count && out.Size() < outSize; k++)
+                if (out.Size() >= disp && !out.Put(out.Back(disp))) return false;
         }
         mask >>= 1;
     }
     return true;
+}
+struct VecOut2 {
+    Bytes &b;
+    size_t Size() const { return b.size(); }
+    bool Put(uint8_t x) { b.push_back(x); return true; }
+    uint8_t Back(size_t d) const { return b[b.size() - d]; }
+};
+struct ChunkOut {
+    ChunkBytes &b;
+    size_t Size() const { return b.size(); }
+    bool Put(uint8_t x) { return b.Push(x); }
+    uint8_t Back(size_t d) const { return b.Get(b.size() - d); }
+};
+} // namespace
+
+// LZ10（方式 1）を、圧縮されたものを全部メモリに置かずに展開する（16KB ずつ読む）。
+// 展開したもの（out）だけをメモリに持つ。中身は Level5Decompress と同じ
+bool Lz10FromSource(Source &src, uint64_t off, uint64_t size, uint32_t outSize, Bytes &out) {
+    out.clear();
+    out.reserve(outSize);
+    VecOut2 o{out};
+    return Lz10Core(src, off, size, outSize, o);
 }
 
 bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> &keepNamesIn) {
@@ -154,6 +199,54 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
         return true;
     };
 
+    // ファイル表: 方式 0 と LZ10 は fa から少しずつ読む。ほかの方式は圧縮分だけひとかたまりで読み、少しずつ展開する
+    auto readFileTable = [&](size_t want) {
+        const char *what = "ファイル表";
+        const uint64_t off = _fileOff, size = _nameOff - _fileOff;
+        _fileTable.Clear();
+        uint8_t head[4];
+        if (size < 4 || !src.Read(off, head, 4)) { error = std::string(what) + "を読めません"; return false; }
+        const int method = head[0] & 7;
+        const uint32_t plainSize = Level5Size(head);
+        bool ok = true, room = true;
+        if (method == 0) {
+            uint8_t buf[16 * 1024];
+            const uint64_t n = std::min<uint64_t>(plainSize, size - 4);
+            for (uint64_t p = 0; ok && room && p < n;) {
+                const size_t k = size_t(n - p < sizeof buf ? n - p : sizeof buf);
+                ok = src.Read(off + 4 + p, buf, k);
+                room = ok && _fileTable.Append(buf, k);
+                p += k;
+            }
+        } else if (method == 1) {
+            ChunkOut o{_fileTable};
+            room = Lz10Core(src, off, size, plainSize, o);
+        } else {
+            Bytes raw;
+            if (!Room(size_t(size))) {
+                char b[160];
+                std::snprintf(b, sizeof b, "%s: メモリが足りません（圧縮分 %u KB をひとかたまりで読めない・方式 %d）", what, unsigned(size / 1024), method);
+                error = b;
+                return false;
+            }
+            if (!ReadBlock(src, off, size, raw)) { error = std::string(what) + "を読めません"; return false; }
+            ok = Level5DecompressStream(raw.data(), raw.size(), [&](const uint8_t *p, size_t n) {
+                if (room && _fileTable.size() < want) room = _fileTable.Append(p, std::min(n, want - _fileTable.size()));
+            });
+        }
+        if (!room) {
+            char b[128];
+            std::snprintf(b, sizeof b, "%s: メモリが足りません（展開に約 %u KB 必要・方式 %d）", what, unsigned(want / 1024), method);
+            error = b;
+            _fileTable.Clear();
+            return false;
+        }
+        if (!ok) { error = std::string(what) + "を展開できません"; return false; }
+        if (_fileTable.size() < want) { error = "ファイル表が短すぎます"; return false; }
+        _fileTable.Truncate(want);
+        return true;
+    };
+
     Bytes plain;
     if (!readTable(_dirOff, _hashOff - _dirOff, plain, "フォルダ表")) return false;
     if (plain.size() < size_t(dirCount) * 20) { error = "フォルダ表が短すぎます"; return false; }
@@ -164,16 +257,13 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     }
     Bytes().swap(plain);
 
-    // ファイル表は展開したものをそのまま持つ（コピーを作らない）
-    if (!readTable(_fileOff, _nameOff - _fileOff, _fileTable, "ファイル表")) {
+    // ファイル表は 64KB ずつに分けて持つ（展開したものに大きなひとかたまりは要らない。妖怪ウォッチ3 は 876KB ある）
+    if (!readFileTable(size_t(fileCount) * 16)) {
         char b[96];
         std::snprintf(b, sizeof b, "\n（ファイル %d 個・フォルダ %d 個・展開すると %u KB）", fileCount, dirCount, unsigned(size_t(fileCount) * 16 / 1024));
         error += b;
         return false;
     }
-    if (_fileTable.size() < size_t(fileCount) * 16) { error = "ファイル表が短すぎます"; return false; }
-    _fileTable.resize(size_t(fileCount) * 16);
-    _fileTable.shrink_to_fit();
     _fileDir.assign(fileCount, 0xFFFF);
     for (int di = 0; di < dirCount; di++)
         for (int k = 0; k < _dirs[di].fileCount; k++) {
@@ -556,7 +646,7 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     for (Change &ch : changes) {
         uint64_t next = oldDataSize;
         for (size_t j = 0; j < n; j++) {
-            const uint32_t off = RdU32(_fileTable.data() + j * 16 + 8);
+            const uint32_t off = FileAt(int(j)).offset;
             if (off == ch.oldOff && int(j) != ch.index) ch.append = true;
             if (off > ch.oldOff && off < next) next = off;
         }

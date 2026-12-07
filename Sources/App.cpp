@@ -1583,6 +1583,7 @@ bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::strin
         RomfsSource src(h, off, size);
         rnd::Arc0 a;
         st.prog->Step(label + " のフォルダを調べています");
+        ui::ReleaseCanvasBuffers();   // 絵のバッファ（約 190KB）を返してから開く（メモリが細切れにならないように）
         if (!a.Open(src, error, {})) { error = label + ": " + error; return false; }
         const std::string head = "# " + label + Utils::Format("（%u ファイル）\n", unsigned(a.FileCount()));
         st.folders->Write(head.data(), head.size());
@@ -1604,6 +1605,7 @@ bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::strin
         struct C { Handle h; ~C() { FSFILE_Close(h); } } c{h};
         RomfsSource src(h, off, size);
         rnd::Arc0 a;
+        ui::ReleaseCanvasBuffers();
         if (!a.Open(src, error, dirs)) { error = label + ": " + error; return false; }
         size_t total = 0, done = 0;
         for (const std::string &d : dirs) total += a.ListFolder(d).size();
