@@ -1,9 +1,11 @@
 // PC 用テスト: 偽の本体・更新データ fa を全部の項目でランダム化して書き出し、中身を確かめる
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include "Arc0.hpp"
 #include "Yw2Randomizer.hpp"
 #include "SaveSlot.hpp"
+#include "Search.hpp"
 #include <set>
 
 using namespace rnd;
@@ -34,6 +36,7 @@ struct RwFile : Source, Sink {
 };
 #define CHECK(c) do { if (!(c)) { std::printf("NG: %s (line %d)\n", #c, __LINE__); return 1; } } while (0)
 
+static std::string Lower(std::string s) { for (char &c : s) c = char(std::tolower((unsigned char)c)); return s; }
 static bool ReadPath(Arc0 &a, const char *p, Bytes &out) { int i = a.Find(p); return i >= 0 && a.ReadFile(i, out); }
 
 // 保存ファイルのテスト用
@@ -250,6 +253,72 @@ int main(int, char **argv) {
     CHECK(RdI32(a.data() + 16 + 12 + 12) == 30);
 
     std::printf("%s\n", r.Log().c_str());
+
+    // 検索: 書き出した fa から読んだ妖怪が、ランダム化した結果（ログと同じ中身）と一致する
+    {
+        FileStore st(ob, nullptr);   // 本体の fa（更新データの中身入り）だけで読める
+        std::vector<YokaiInfo> v;
+        if (!LoadYokaiInfo(st, v, err)) { std::printf("NG search load: %s\n", err.c_str()); return 1; }
+        size_t want = 0;
+        // 表の中身で数える（ロックしたレジェンドは、表ではスカウトの印が 0 なので「固定」と同じ形。ログには出ないが検索には出す）
+        for (const Yokai &y : r.Yokais()) if (y.scoutableId != 0 || (y.tribe != 9 && y.tribe != 0)) want++;
+        if (v.size() != want) std::printf("  v %zu want %zu\n", v.size(), want);
+        CHECK(v.size() == want && want > 0);
+        const std::string log = r.Log();
+        for (const YokaiInfo &y : v) {
+            // ログの行と同じ名前・種族・技・スキル
+            const std::string line = "- " + y.name + ": ";
+            size_t at = log.find(line);
+            if (at == std::string::npos) { CHECK(y.legendary && !y.scoutable); continue; }   // ロックしたレジェンドだけ
+            const std::string rest = log.substr(at, log.find('\n', log.find('\n', at) + 1) - at);
+            CHECK(rest.find(std::string("ランク ") + RankLetter(y.rank)) != std::string::npos);
+            CHECK(rest.find("スキル " + y.skill) != std::string::npos || y.skill == "なし");
+            CHECK(rest.find("こうげき " + y.attack) != std::string::npos || y.attack == "なし");
+            CHECK(rest.find("妖術 " + y.technique) != std::string::npos || y.technique == "なし");
+            char hp[32];
+            std::snprintf(hp, sizeof hp, "HP %d-%d", y.minStat[0], y.maxStat[0]);
+            CHECK(rest.find(hp) != std::string::npos);
+        }
+        // 進化はログの進化と同じ数
+        size_t evo = 0, evoLog = 0;
+        for (const YokaiInfo &y : v) evo += y.evolveTo.size();
+        for (size_t p = log.find("Evolution Information:"); (p = log.find("\n- ", p + 1)) != std::string::npos && p < log.find("Fusion Information:");) evoLog++;
+        CHECK(evo == evoLog);
+
+        // 条件
+        auto count = [&](const Query &q) { size_t n = 0; for (const YokaiInfo &y : v) if (Matches(y, q)) n++; return n; };
+        Query q;
+        CHECK(count(q) == v.size());
+        for (int t = 0; t < 11; t++) {
+            q = Query(); q.tribe = t;
+            size_t n = 0; for (const YokaiInfo &y : v) if (y.tribe == t) n++;
+            CHECK(count(q) == n);
+        }
+        q = Query(); q.rare = 1; size_t rare = count(q); q.rare = 0; CHECK(rare + count(q) == v.size());
+        q = Query(); q.legendary = 1; size_t leg = count(q); q.legendary = 0; CHECK(leg + count(q) == v.size());
+        // 文字: 大文字小文字を区別しない・空白で区切ると全部・場所を選べる
+        const YokaiInfo &a = v[1];
+        q = Query(); q.text = a.skill; for (char &c : q.text) c = char(std::toupper((unsigned char)c));
+        CHECK(Matches(a, q));
+        q.field = Field::Skill; CHECK(Matches(a, q));
+        q.field = Field::Name; CHECK(!Matches(a, q) || Lower(a.name).find(Lower(a.skill)) != std::string::npos);
+        q = Query(); q.text = a.name + "   " + a.attack; CHECK(Matches(a, q));
+        q.text = a.name + " zzzz-not-there"; CHECK(!Matches(a, q));
+        q = Query(); q.text = "  "; CHECK(Matches(a, q));
+        q = Query(); q.tribe = a.tribe; q.rank = a.rank; q.text = a.name; CHECK(Matches(a, q));
+        q.rank = (a.rank + 1) % 6; CHECK(!Matches(a, q));
+        CHECK(Describe(Query()) == "条件なし（全部）");
+        q = Query(); q.tribe = 1; q.rank = 5; q.rare = 1; q.text = "light"; q.field = Field::Skill;
+        CHECK(Describe(q) == "種族 イサマシ / ランク S / レア / スキル「light」");
+        CHECK(Detail(a).find("スキル: " + a.skill) != std::string::npos && Summary(a).find(a.name) == 0);
+        // 進化・合体の言葉でも探せる
+        for (const YokaiInfo &y : v) {
+            if (y.evolveTo.empty()) continue;
+            q = Query(); q.field = Field::Evolution; q.text = y.evolveTo[0].substr(0, y.evolveTo[0].find("（"));
+            CHECK(Matches(y, q));
+        }
+        std::printf("OK 検索（%zu 体、レア %zu、レジェンド %zu）\n", v.size(), rare, leg);
+    }
 
     // 差分: 「全部 ON で作る」→「設定を変えて差分で作り直す」と、「最初からその設定で作る」が同じ中身になる
     // 本体だけの場合と、更新データありの場合（本体は差分、更新データは毎回丸ごと）の両方

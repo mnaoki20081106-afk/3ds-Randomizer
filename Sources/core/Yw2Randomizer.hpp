@@ -159,6 +159,11 @@ public:
     // ランダム化のログ（random_log.txt）
     std::string Log() const;
     void WriteLog(const std::function<void(const char *)> &out) const;
+    // 表を読むだけ（ランダム化しない。検索用）。読んだ妖怪・進化・合体
+    bool LoadOnly(std::string &error) { return LoadYokais(error); }
+    const std::vector<Yokai> &Yokais() const { return _yokais; }
+    const std::vector<Evolution> &Evolutions() const { return _evolutions; }
+    const std::vector<Fusion> &Fusions() const { return _fusions; }
 
 private:
     bool LoadYokais(std::string &error);

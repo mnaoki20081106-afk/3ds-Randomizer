@@ -10,6 +10,7 @@
 #include <ctime>
 #include "Arc0.hpp"
 #include "SaveSlot.hpp"
+#include "Search.hpp"
 #include "Reboot.hpp"
 #include "Ui.hpp"
 
@@ -1248,6 +1249,120 @@ void ManageSlotEntry() {
             SdDelete(SlotPath(slot));
             SdDelete(SlotLogPath(slot));
             MessageBox("保存したランダム化の管理", title + " を消しました")();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ランダム化の結果を検索（ネタバレ）
+// ---------------------------------------------------------------------------
+namespace {
+bool LoadSearchData(std::vector<rnd::YokaiInfo> &out, std::string &error) {
+    SlotSession session;
+    if (!session.ok) { error = "SD を開けません"; return false; }
+    const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp";
+    // 次の起動で入れ替える fa があれば、そちらが今の結果
+    const std::string target = (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
+    if (SdFileSize(target) <= 0) { error = "生成した fa がありません（先に生成してください）"; return false; }
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "SD の fa を開けません"; return false; }
+    struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{h};
+    SdRwFile src(h);
+    rnd::Arc0 arc;
+    if (!arc.Open(src, error)) { error = "SD の fa: " + error; return false; }
+    rnd::FileStore store(arc, nullptr);   // SD の fa は更新データの中身入り
+    return rnd::LoadYokaiInfo(store, out, error);
+}
+
+template <class T> int Pick(const std::string &title, const std::vector<std::string> &labels, const std::vector<T> &values, T &value) {
+    Keyboard kb(title, labels);
+    int i = kb.Open();
+    if (i >= 0 && size_t(i) < values.size()) value = values[i];
+    return i;
+}
+
+void ShowResults(const std::vector<rnd::YokaiInfo> &all, const rnd::Query &q) {
+    std::vector<const rnd::YokaiInfo *> hits;
+    for (const rnd::YokaiInfo &y : all) if (rnd::Matches(y, q)) hits.push_back(&y);
+    if (hits.empty()) { MessageBox("検索", "当てはまる妖怪はいません\n" + rnd::Describe(q))(); return; }
+    std::vector<std::string> labels;
+    for (const rnd::YokaiInfo *y : hits) labels.push_back(rnd::Summary(*y));
+    int sel = 0;
+    for (;;) {
+        Keyboard kb(Utils::Format("検索の結果: %u 体\n", (unsigned)hits.size()) + rnd::Describe(q), labels);
+        kb.ChangeSelectedEntry(sel);
+        sel = kb.Open();
+        if (sel < 0) return;
+        MessageBox(hits[sel]->name, rnd::Detail(*hits[sel]))();
+    }
+}
+} // namespace
+
+void SearchEntry() {
+    static bool agreed = false;   // 起動中に 1 回だけ聞く
+    if (!agreed) {
+        if (!(MessageBox("ネタバレ注意",
+                         "ランダム化の結果（どの妖怪がどの種族・ランク・技・スキルになったか）を探して見られます。\n"
+                         "見ると、何が出てくるか分からない楽しさなど、ゲームの面白さを損ねる可能性があります。\n"
+                         "それでも見ますか？", DialogType::DialogYesNo))()) return;
+        agreed = true;
+    }
+    std::vector<rnd::YokaiInfo> all;
+    std::string error;
+    if (!LoadSearchData(all, error)) { MessageBox("検索できません", error)(); return; }
+
+    rnd::Query q;
+    int sel = 0;
+    for (;;) {
+        size_t hits = 0;
+        for (const rnd::YokaiInfo &y : all) if (rnd::Matches(y, q)) hits++;
+        auto any = [](int v, const std::string &s) { return v < 0 ? std::string("どれでも") : s; };
+        std::vector<std::string> items = {
+            Utils::Format("結果を見る（%u 体）", (unsigned)hits),
+            "種族: " + any(q.tribe, q.tribe >= 0 ? rnd::TribeName(q.tribe) : ""),
+            "ランク: " + any(q.rank, std::string(1, rnd::RankLetter(q.rank))),
+            "レア: " + any(q.rare, q.rare == 1 ? "レアだけ" : "レア以外"),
+            "レジェンド: " + any(q.legendary, q.legendary == 1 ? "レジェンドだけ" : "レジェンド以外"),
+            "文字: " + (q.text.empty() ? std::string("（なし）") : "「" + q.text + "」"),
+            std::string("文字を探す所: ") + rnd::FieldName(q.field),
+            "条件を全部消す",
+        };
+        Keyboard kb(Utils::Format("ランダム化の結果を検索（全部で %u 体）\n", (unsigned)all.size()) + rnd::Describe(q), items);
+        kb.ChangeSelectedEntry(sel);
+        sel = kb.Open();
+        if (sel < 0) return;
+        switch (sel) {
+        case 0: ShowResults(all, q); break;
+        case 1: {
+            std::vector<std::string> l = {"どれでも"};
+            std::vector<int> v = {-1};
+            for (int t = 1; t <= 8; t++) { l.push_back(rnd::TribeName(t)); v.push_back(t); }
+            Pick("種族", l, v, q.tribe);
+            break;
+        }
+        case 2: {
+            std::vector<std::string> l = {"どれでも", "S", "A", "B", "C", "D", "E"};
+            std::vector<int> v = {-1, 5, 4, 3, 2, 1, 0};
+            Pick("ランク", l, v, q.rank);
+            break;
+        }
+        case 3: Pick("レア", {"どちらでも", "レアだけ", "レア以外"}, std::vector<int>{-1, 1, 0}, q.rare); break;
+        case 4: Pick("レジェンド", {"どちらでも", "レジェンドだけ", "レジェンド以外"}, std::vector<int>{-1, 1, 0}, q.legendary); break;
+        case 5: {
+            Keyboard t("探す文字（名前・技・スキルなどは英語名。random_log.txt と同じ）\n大文字・小文字は区別しません。空白で区切ると、全部を含むものを探します");
+            t.SetMaxLength(40);
+            std::string text = q.text;
+            if (t.Open(text, q.text) >= 0) q.text = text;
+            break;
+        }
+        case 6: {
+            std::vector<std::string> l;
+            std::vector<rnd::Field> v;
+            for (int f = 0; f < int(rnd::Field::Count); f++) { l.push_back(rnd::FieldName(rnd::Field(f))); v.push_back(rnd::Field(f)); }
+            Pick("文字を探す所", l, v, q.field);
+            break;
+        }
+        case 7: q = rnd::Query(); break;
         }
     }
 }

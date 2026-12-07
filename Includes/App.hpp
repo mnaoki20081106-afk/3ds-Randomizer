@@ -54,6 +54,8 @@ namespace App {
     void SaveSlotEntry();
     void RestoreSlotEntry();
     void ManageSlotEntry();
+    // ランダム化の結果を検索（ネタバレ。最初に確かめる）
+    void SearchEntry();
 
     // メニューの項目
     void OpenScreenEntry(CTRPluginFramework::MenuEntry *entry);

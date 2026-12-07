@@ -45,6 +45,10 @@ static void InitMenu(PluginMenu &menu) {
                           "ランダム化の内容（random_log.txt）も戻る");
     menu += new MenuEntry("保存したランダム化の管理", nullptr, [](MenuEntry *) { App::ManageSlotEntry(); },
                           "保存したスロットの名前を変える・詳しく見る（日時・シード・版）・消す");
+    menu += new MenuEntry("ランダム化の結果を検索（ネタバレ注意）", nullptr, [](MenuEntry *) { App::SearchEntry(); },
+                          "ランダム化した妖怪を、種族・ランク・レア・レジェンド・名前・技・スキル・ドロップ・進化で探す。\n"
+                          "注意: 結果を見ると、ゲームの面白さを損ねる可能性があります。\n"
+                          "名前・技・スキルは random_log.txt と同じ英語名");
     menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
                           "v0.2.21 までに作った fa で、妖術が 999 ダメージになるバグを直す。\n"
                           "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
