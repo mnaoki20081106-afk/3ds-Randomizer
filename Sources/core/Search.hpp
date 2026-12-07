@@ -49,16 +49,21 @@ private:
 const char *TribeName(int tribe);   // イサマシ など
 char RankLetter(int rank);          // E D C B A S
 
-enum class Field { All, Name, Attack, Technique, Inspirit, Soultimate, Skill, Drop, Evolution, Count };
-const char *FieldName(Field f);
+// 一覧から選ぶ条件（技・スキル）
+enum class Field { Skill, Attack, Technique, Inspirit, Soultimate, Count };
+const char *FieldName(Field f);                                // スキル / こうげき / 妖術 / とりつき / ひっさつ
+const std::string &FieldValue(const YokaiInfo &y, Field f);    // その妖怪の値
+
+// レアリティ: ノーマル（レアでもレジェンドでもない）/ レア / レジェンド
+enum class Rarity { Any = -1, Normal = 0, Rare = 1, Legend = 2 };
+Rarity RarityOf(const YokaiInfo &y);
+const char *RarityName(Rarity r);
 
 struct Query {
-    int tribe = -1;       // -1 = どれでも
-    int rank = -1;
-    int rare = -1;        // -1 = どちらでも、1 = レアだけ、0 = レア以外
-    int legendary = -1;
-    std::string text;     // 空なら文字の条件なし。大文字・小文字は区別しない。空白で区切ると全部を含むもの
-    Field field = Field::All;
+    int tribe = -1;   // -1 = どれでも
+    int rank = -1;    // 0..5 = E..S
+    Rarity rarity = Rarity::Any;
+    std::string value[int(Field::Count)];   // 空ならどれでも。一覧から選んだ名前と同じもの
 };
 
 bool Matches(const YokaiInfo &y, const Query &q);

@@ -294,29 +294,31 @@ int main(int, char **argv) {
             size_t n = 0; for (const YokaiInfo &y : v) if (y.tribe == t) n++;
             CHECK(count(q) == n);
         }
-        q = Query(); q.rare = 1; size_t rare = count(q); q.rare = 0; CHECK(rare + count(q) == v.size());
-        q = Query(); q.legendary = 1; size_t leg = count(q); q.legendary = 0; CHECK(leg + count(q) == v.size());
-        // 文字: 大文字小文字を区別しない・空白で区切ると全部・場所を選べる
+        // レアリティ: ノーマル・レア・レジェンドで全部に分かれる
+        q = Query(); q.rarity = Rarity::Rare; size_t rare = count(q);
+        q.rarity = Rarity::Legend; size_t leg = count(q);
+        q.rarity = Rarity::Normal; CHECK(rare + leg + count(q) == v.size());
+        CHECK(leg > 0);
+        // ランク E〜S で全部に分かれる
+        size_t ranks = 0;
+        for (int k = 0; k < 6; k++) { q = Query(); q.rank = k; ranks += count(q); }
+        CHECK(ranks == v.size());
+        // 技・スキル: 一覧から選んだ名前と同じものだけ（一部だけ同じものは当たらない）
         const YokaiInfo &a = v[1];
-        q = Query(); q.text = a.skill; for (char &c : q.text) c = char(std::toupper((unsigned char)c));
+        for (int f = 0; f < int(Field::Count); f++) {
+            q = Query(); q.value[f] = FieldValue(a, Field(f));
+            size_t n = 0; for (const YokaiInfo &y : v) if (FieldValue(y, Field(f)) == q.value[f]) n++;
+            CHECK(Matches(a, q) && count(q) == n);
+            q.value[f] = q.value[f].substr(0, q.value[f].size() - 1);
+            CHECK(!Matches(a, q));
+        }
+        q = Query(); q.tribe = a.tribe; q.rank = a.rank; q.value[int(Field::Skill)] = a.skill; q.value[int(Field::Attack)] = a.attack;
         CHECK(Matches(a, q));
-        q.field = Field::Skill; CHECK(Matches(a, q));
-        q.field = Field::Name; CHECK(!Matches(a, q) || Lower(a.name).find(Lower(a.skill)) != std::string::npos);
-        q = Query(); q.text = a.name + "   " + a.attack; CHECK(Matches(a, q));
-        q.text = a.name + " zzzz-not-there"; CHECK(!Matches(a, q));
-        q = Query(); q.text = "  "; CHECK(Matches(a, q));
-        q = Query(); q.tribe = a.tribe; q.rank = a.rank; q.text = a.name; CHECK(Matches(a, q));
         q.rank = (a.rank + 1) % 6; CHECK(!Matches(a, q));
         CHECK(Describe(Query()) == "条件なし（全部）");
-        q = Query(); q.tribe = 1; q.rank = 5; q.rare = 1; q.text = "light"; q.field = Field::Skill;
-        CHECK(Describe(q) == "種族 イサマシ / ランク S / レア / スキル「light」");
+        q = Query(); q.tribe = 1; q.rank = 5; q.rarity = Rarity::Rare; q.value[int(Field::Skill)] = "Light Speed";
+        CHECK(Describe(q) == "種族 イサマシ / ランク S / レア / スキル Light Speed");
         CHECK(Detail(a).find("スキル: " + a.skill) != std::string::npos && Summary(a).find(a.name) == 0);
-        // 進化・合体の言葉でも探せる
-        for (const YokaiInfo &y : v) {
-            if (y.evolveTo.empty()) continue;
-            q = Query(); q.field = Field::Evolution; q.text = y.evolveTo[0].substr(0, y.evolveTo[0].find("（"));
-            CHECK(Matches(y, q));
-        }
         std::printf("OK 検索（%zu 体、レア %zu、レジェンド %zu）\n", v.size(), rare, leg);
 
         // 検索用ファイル: 生成の時（ランダム化した表から）と、fa から作った時が同じで、読み直すと元と同じ

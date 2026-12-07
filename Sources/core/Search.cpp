@@ -26,11 +26,6 @@ std::string YokaiName(uint32_t id) {
     if (const char *s = Find(yw2::kYokaiBoss, yw2::kYokaiBossCount, id)) return s;
     return Hex(id);
 }
-std::string Lower(std::string s) {
-    for (char &c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    return s;
-}
-bool Contains(const std::string &hay, const std::string &needleLower) { return Lower(hay).find(needleLower) != std::string::npos; }
 } // namespace
 
 const char *TribeName(int tribe) {
@@ -45,16 +40,33 @@ char RankLetter(int rank) { return "EDCBAS"[rank >= 0 && rank < 6 ? rank : 0]; }
 
 const char *FieldName(Field f) {
     switch (f) {
-    case Field::All: return "全部";
-    case Field::Name: return "名前";
+    case Field::Skill: return "スキル";
     case Field::Attack: return "こうげき";
     case Field::Technique: return "妖術";
     case Field::Inspirit: return "とりつき";
     case Field::Soultimate: return "ひっさつ";
-    case Field::Skill: return "スキル";
-    case Field::Drop: return "ドロップ";
-    case Field::Evolution: return "進化・合体";
     default: return "?";
+    }
+}
+
+const std::string &FieldValue(const YokaiInfo &y, Field f) {
+    switch (f) {
+    case Field::Skill: return y.skill;
+    case Field::Attack: return y.attack;
+    case Field::Technique: return y.technique;
+    case Field::Inspirit: return y.inspirit;
+    default: return y.soultimate;
+    }
+}
+
+Rarity RarityOf(const YokaiInfo &y) { return y.legendary ? Rarity::Legend : y.rare ? Rarity::Rare : Rarity::Normal; }
+
+const char *RarityName(Rarity r) {
+    switch (r) {
+    case Rarity::Normal: return "ノーマル";
+    case Rarity::Rare: return "レア";
+    case Rarity::Legend: return "レジェンド";
+    default: return "どれでも";
     }
 }
 
@@ -237,43 +249,9 @@ bool IndexReader::ReadAt(uint64_t at, YokaiInfo &y) {
 bool Matches(const YokaiInfo &y, const Query &q) {
     if (q.tribe >= 0 && y.tribe != q.tribe) return false;
     if (q.rank >= 0 && y.rank != q.rank) return false;
-    if (q.rare >= 0 && y.rare != (q.rare == 1)) return false;
-    if (q.legendary >= 0 && y.legendary != (q.legendary == 1)) return false;
-    // 空白で区切った言葉を全部含むもの
-    const std::string text = Lower(q.text);
-    size_t p = 0;
-    while (p < text.size()) {
-        while (p < text.size() && text[p] == ' ') p++;
-        size_t e = p;
-        while (e < text.size() && text[e] != ' ') e++;
-        if (e == p) break;
-        const std::string word = text.substr(p, e - p);
-        p = e;
-        auto in = [&](Field f) {
-            switch (f) {
-            case Field::Name: return Contains(y.name, word);
-            case Field::Attack: return Contains(y.attack, word);
-            case Field::Technique: return Contains(y.technique, word);
-            case Field::Inspirit: return Contains(y.inspirit, word);
-            case Field::Soultimate: return Contains(y.soultimate, word);
-            case Field::Skill: return Contains(y.skill, word);
-            case Field::Drop: return Contains(y.drop[0], word) || Contains(y.drop[1], word);
-            case Field::Evolution: {
-                for (const auto *v : {&y.evolveTo, &y.evolveFrom, &y.fusion})
-                    for (const std::string &s : *v) if (Contains(s, word)) return true;
-                return false;
-            }
-            default: return false;
-            }
-        };
-        bool hit = false;
-        if (q.field == Field::All) {
-            for (int f = int(Field::Name); f < int(Field::Count) && !hit; f++) hit = in(Field(f));
-        } else {
-            hit = in(q.field);
-        }
-        if (!hit) return false;
-    }
+    if (q.rarity != Rarity::Any && RarityOf(y) != q.rarity) return false;
+    for (int f = 0; f < int(Field::Count); f++)
+        if (!q.value[f].empty() && FieldValue(y, Field(f)) != q.value[f]) return false;
     return true;
 }
 
@@ -307,9 +285,9 @@ std::string Describe(const Query &q) {
     auto add = [&](const std::string &t) { s += (s.empty() ? "" : " / ") + t; };
     if (q.tribe >= 0) add(std::string("種族 ") + TribeName(q.tribe));
     if (q.rank >= 0) add(std::string("ランク ") + RankLetter(q.rank));
-    if (q.rare >= 0) add(q.rare ? "レア" : "レア以外");
-    if (q.legendary >= 0) add(q.legendary ? "レジェンド" : "レジェンド以外");
-    if (!q.text.empty()) add(std::string(FieldName(q.field)) + "「" + q.text + "」");
+    if (q.rarity != Rarity::Any) add(RarityName(q.rarity));
+    for (int f = 0; f < int(Field::Count); f++)
+        if (!q.value[f].empty()) add(std::string(FieldName(Field(f))) + " " + q.value[f]);
     return s.empty() ? "条件なし（全部）" : s;
 }
 

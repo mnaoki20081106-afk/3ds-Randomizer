@@ -57,9 +57,9 @@ static void InitMenu(PluginMenu &menu) {
     menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
                           "/luma/titles/ に置いた yw2_a.fa を消して、元のゲームに戻す");
     menu += new MenuEntry("ランダム化の結果を検索（ネタバレ注意）", nullptr, [](MenuEntry *) { App::SearchEntry(); },
-                          "ランダム化した妖怪を、種族・ランク・レア・レジェンド・名前・技・スキル・ドロップ・進化で探す。\n"
+                          "ランダム化した妖怪を、種族・ランク・レアリティ・スキル・こうげき・妖術・とりつき・ひっさつで探す（一覧から選ぶ）。\n"
                           "注意: 結果を見ると、ゲームの面白さを損ねる可能性があります。\n"
-                          "名前・技・スキルは random_log.txt と同じ英語名");
+                          "技・スキルの名前は random_log.txt と同じ英語名");
     menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
                           "v0.2.21 までに作った fa で、妖術が 999 ダメージになるバグを直す。\n"
                           "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
