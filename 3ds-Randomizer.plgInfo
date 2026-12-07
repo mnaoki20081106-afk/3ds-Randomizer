@@ -3,16 +3,16 @@ Author: mnaoki20081106-afk
 Version: # Plugin version
     Major: 0
     Minor: 2
-    Revision: 45
+    Revision: 46
 
 Targets: # Low TitleId of games which are compatibles with this plugin (0 for all)
 
 Title: 3ds-Randomizer
 
-Summary: 妖怪ウォッチ2 真打 (JP) 用ランダマイザー
+Summary: 妖怪ウォッチシリーズ (JP) 用ランダマイザー
 
 Description: |
-  妖怪ウォッチ2 真打 (JP, TitleID 0004000000155100) 用の CTRPF プラグイン
+  妖怪ウォッチ2 真打 (0004000000155100) 用の CTRPF プラグイン。妖怪ウォッチ (00040000000CF400)・妖怪ウォッチ3 スキヤキ (00040000001AF400) は準備中
 
 Compatibility: Any
 

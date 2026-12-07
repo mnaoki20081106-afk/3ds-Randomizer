@@ -1,6 +1,7 @@
 // 「3gxの更新」: 外付けアップデーター（ext/updater.bin）を押した時だけ読み込んで動かす。
 // 通信（curl / mbedTLS）は 3gx に入れない（常に約 650 KB 使っていた）。終わったら借りたメモリを全部返す
 #include "Updater.hpp"
+#include "Game.hpp"
 #include <3ds.h>
 #include <cstring>
 #include "csvc.h"
@@ -47,7 +48,7 @@ void Run(MenuEntry *) {
     File f;
     if (File::Open(f, kExtFile, File::READ) != File::OPResult::SUCCESS) {
         MessageBox("アップデート", std::string(kExtFile) + " がありません。\n"
-                   "GitHub Releases の updater.bin を\n/luma/plugins/0004000000155100/ext/ に置いてください")();
+                   "GitHub Releases の updater.bin を\n" + Game::PluginDir() + "/ext/ に置いてください")();
         return;
     }
     const u32 fsize = static_cast<u32>(f.GetSize());

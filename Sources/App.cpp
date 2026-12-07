@@ -4,6 +4,8 @@
 #include "App.hpp"
 #include <3ds.h>
 #include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <cstdio>
@@ -11,6 +13,8 @@
 #include <cstring>
 #include <ctime>
 #include "Arc0.hpp"
+#include "Xpck.hpp"
+#include "Game.hpp"
 #include "JpNames.hpp"
 #include "SaveSlot.hpp"
 #include "Search.hpp"
@@ -28,7 +32,8 @@ using rnd::StatMode;
 namespace {
 constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォルダ
 constexpr const char *kLogFile = "random_log.txt";
-constexpr const char *kPluginDir = "/luma/plugins/0004000000155100";   // 3gx の置き場所
+// 3gx の置き場所（ゲームごと: /luma/plugins/<タイトル ID>）
+std::string PluginDir() { return Game::PluginDir(); }
 constexpr u64 kBaseTitle = 0x0004000000155100ULL;
 // 更新データ: 0004000E00155100（RomFS は自分の RomFS の種類 5 で開く）
 constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
@@ -256,7 +261,7 @@ u64 SdFreeBytes() {
 // 検索用ファイル（search_index.txt）: 生成の時に書く。無い・今の結果と合わない時は、検索の時に fa から作る
 // ---------------------------------------------------------------------------
 constexpr const char *kIndexFile = "search_index.txt";
-std::string IndexPath() { return std::string(kPluginDir) + "/" + kIndexFile; }
+std::string IndexPath() { return PluginDir() + "/" + kIndexFile; }
 std::string SeedFromLog();
 Result RenameSd(const std::string &from, const std::string &to);
 // 今のランダム化の結果の fa（次の起動で入れ替える fa があれば、そちら）
@@ -291,7 +296,7 @@ bool SdCrc(const std::string &path, u32 &crc, u64 &size) {
 std::string IndexKey() {
     u32 crc = 0;
     u64 size = 0;
-    const std::string log = std::string(kPluginDir) + "/" + kLogFile;
+    const std::string log = PluginDir() + "/" + kLogFile;
     const std::string logPart = SdCrc(log, crc, size) ? Utils::Format("log=%08lX:%llu", (unsigned long)crc, (unsigned long long)size) : "log=none";
     const std::string seed = SeedFromLog();
     return "seed=" + (seed.empty() ? std::string("?") : seed) + " " + logPart + Utils::Format(" fa=%lld", (long long)SdFileSize(CurrentFaPath()));
@@ -336,8 +341,8 @@ bool WriteIndexFile(const std::function<bool(rnd::Sink &, std::string &)> &write
     return ok;
 }
 
-// RomFS（レベル3）のルートから yw2_a.fa を探す（RomFS 読み込みテストと同じ）
-bool FindFa(Handle fh, u64 &faOff, u64 &faSize) {
+// RomFS（レベル3）のルートのファイルを 1 つずつ（名前・位置・大きさ）。fn が false で止める。表が読めなければ false
+bool ForEachRootFile(Handle fh, const std::function<bool(const std::string &, u64, u64)> &fn) {
     struct Lv3Header {
         u32 headerSize, dirHashOff, dirHashSize, dirMetaOff, dirMetaSize, fileHashOff, fileHashSize, fileMetaOff, fileMetaSize, fileDataOff;
     } h{};
@@ -367,14 +372,21 @@ bool FindFa(Handle fh, u64 &faOff, u64 &faSize) {
             u16 c = u16(entry[0x20 + i] | (entry[0x21 + i] << 8));
             name += c < 0x80 ? char(c) : '?';
         }
-        if (name == kFaName) {
-            faOff = lv3 + h.fileDataOff + dataOff;
-            faSize = dataSize;
-            return true;
-        }
+        if (!fn(name, lv3 + h.fileDataOff + dataOff, dataSize)) return true;
         off = sibling;
     }
-    return false;
+    return true;
+}
+
+// RomFS のルートから yw2_a.fa を探す（RomFS 読み込みテストと同じ）
+bool FindFa(Handle fh, u64 &faOff, u64 &faSize) {
+    bool found = false;
+    ForEachRootFile(fh, [&](const std::string &name, u64 o, u64 sz) {
+        if (name != kFaName) return true;
+        faOff = o; faSize = sz; found = true;
+        return false;
+    });
+    return found;
 }
 
 Result OpenOwnRomfs(Handle &fh) {
@@ -733,7 +745,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     }
     // fa と同じく libctru の SD 操作で書く（CTRPF の File とは混ぜない）
     {
-        const std::string logPath = std::string(kPluginDir) + "/" + kLogFile;
+        const std::string logPath = PluginDir() + "/" + kLogFile;
         SdDelete(logPath);
         Handle h;
         if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, logPath.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
@@ -988,11 +1000,11 @@ void RepairAttributes() {
 namespace {
 constexpr int kSlots = 10;
 constexpr u32 kNameMax = 24;   // 保存の名前の長さ（文字数。日本語も可）
-const std::string kSaveDir = std::string(kPluginDir) + "/saves";
-std::string SlotPath(int i) { return kSaveDir + Utils::Format("/slot%d.sav", i + 1); }
-std::string SlotLogPath(int i) { return kSaveDir + Utils::Format("/slot%d_log.txt", i + 1); }
-std::string SlotIndexPath(int i) { return kSaveDir + Utils::Format("/slot%d_index.txt", i + 1); }
-std::string LogPath() { return std::string(kPluginDir) + "/" + kLogFile; }
+std::string SaveDir() { return PluginDir() + "/saves"; }
+std::string SlotPath(int i) { return SaveDir() + Utils::Format("/slot%d.sav", i + 1); }
+std::string SlotLogPath(int i) { return SaveDir() + Utils::Format("/slot%d_log.txt", i + 1); }
+std::string SlotIndexPath(int i) { return SaveDir() + Utils::Format("/slot%d_index.txt", i + 1); }
+std::string LogPath() { return PluginDir() + "/" + kLogFile; }
 
 // ゲームの元の fa（RomFS と更新データ）
 struct OriginalFa {
@@ -1165,7 +1177,7 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     header += std::string("version=") + PLUGIN_VERSION + "\n";
     header += std::string("update=") + (orig.hasUpdate ? "1" : "0") + "\n";
 
-    SdMakeDirs(kSaveDir);
+    SdMakeDirs(SaveDir());
     const std::string out = SlotPath(slot), outTmp = out + ".tmp";
     SdDelete(outTmp);
     Handle oh;
@@ -1489,111 +1501,220 @@ bool RemoveGenerated() {
     return true;
 }
 
-// テスト: 名前の表を書き出す（日本語名の解析用。押した時だけ SD に書く）
-// 名前の表らしいフォルダ（text・msg を含むもの）と、ID と名前を結び付ける表のフォルダ（character・battle・skill・item）の
-// ファイルを、元の fa（本体・更新データ）から text_dump/ に写す。全フォルダの一覧も list.txt に書く
+// テスト: 名前の表を書き出す（解析用。押した時だけ SD に書く）。どのゲームでも動く
+// RomFS（本体・更新データ）のルートにある fa を全部開き、表のファイルを text_dump/<base|update>/<fa の名前>/ に写す:
+//   - data/res/ の下（map 以外）と、名前に text・msg を含むフォルダ（大事なフォルダから先に。全部で 96MB まで）
+//   - マップのフォルダの敵の表・宝箱の表（<マップ>_enc… / <マップ>_tbox…）。<マップ>.pck の中にあるものも取り出す
+// RomFS のルートの一覧は romfs.txt、全部のフォルダは folders.txt、写したファイルは list.txt
+namespace {
+struct DumpState {
+    std::string root;
+    Progress *prog;
+    SdSink *list, *folders;
+    unsigned files = 0, skipped = 0;
+    u64 bytes = 0;
+};
+constexpr u64 kDumpTotal = 96ull << 20;
+constexpr u32 kDumpFile = 8u << 20;
+
+// SD に書く（read(位置, 先, 大きさ)）。失敗したら消す
+bool DumpWrite(DumpState &st, const std::string &dir, const std::string &name, u32 size, const std::function<bool(u32, void *, u32)> &read) {
+    if (size > kDumpFile || st.bytes + size > kDumpTotal) { st.skipped++; return false; }
+    SdMakeDirs(dir);
+    const std::string path = dir + "/" + name;
+    SdDelete(path);
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { st.skipped++; return false; }
+    static u8 buf[32 * 1024];
+    bool ok = true;
+    for (u32 pos = 0; ok && pos < size;) {
+        const u32 k = size - pos < sizeof buf ? size - pos : u32(sizeof buf);
+        u32 w = 0;
+        ok = read(pos, buf, k) && R_SUCCEEDED(FSFILE_Write(h, &w, pos, buf, k, 0)) && w == k;
+        pos += k;
+    }
+    FSFILE_Close(h);
+    if (!ok) { SdDelete(path); st.skipped++; return false; }
+    st.files++;
+    st.bytes += size;
+    return true;
+}
+
+// 写すフォルダの順番（小さいほど先）。-1 = 写さない。map = マップのフォルダ（data/res/map/<名前>/）
+int DumpPriority(const std::string &d, bool &map) {
+    map = false;
+    const std::string mapRoot = "data/res/map/";
+    if (d.compare(0, mapRoot.size(), mapRoot) == 0) {
+        const std::string rest = d.substr(mapRoot.size());
+        map = !rest.empty() && rest.find('/') == rest.size() - 1;   // 1 段下だけ
+        return map ? 3 : -1;
+    }
+    static const char *const kFirst[] = {"character", "battle", "skill", "item", "shop", "capsule", "legend", "hackslash"};
+    for (const char *f : kFirst) if (d == std::string("data/res/") + f + "/") return 0;
+    if (d.find("text") != std::string::npos || d.find("msg") != std::string::npos) return 1;
+    if (d.compare(0, 9, "data/res/") == 0) return 2;
+    return -1;
+}
+
+bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::string &error) {
+    const char *tag = update ? "update" : "base";
+    auto open = [&](Handle &h, u64 &off, u64 &size) {
+        h = 0;
+        if (R_FAILED(update ? OpenUpdateRomfs(h) : OpenOwnRomfs(h))) return false;
+        bool found = false;
+        ForEachRootFile(h, [&](const std::string &n, u64 o, u64 sz) {
+            if (n != faName) return true;
+            off = o; size = sz; found = true;
+            return false;
+        });
+        if (!found) { FSFILE_Close(h); h = 0; }
+        return found;
+    };
+    const std::string label = std::string(tag) + "/" + faName;
+    // 1 回目: フォルダを見て、写すフォルダを決める（名前は覚えない）
+    std::vector<std::string> pick[4];
+    {
+        Handle h;
+        u64 off = 0, size = 0;
+        if (!open(h, off, size)) { error = label + " を開けません"; return false; }
+        struct C { Handle h; ~C() { FSFILE_Close(h); } } c{h};
+        RomfsSource src(h, off, size);
+        rnd::Arc0 a;
+        st.prog->Step(label + " のフォルダを調べています");
+        if (!a.Open(src, error, {})) { error = label + ": " + error; return false; }
+        const std::string head = "# " + label + Utils::Format("（%u ファイル）\n", unsigned(a.FileCount()));
+        st.folders->Write(head.data(), head.size());
+        a.ForEachFolder([&](const char *dir) {
+            const std::string d = dir;
+            st.folders->Write(d.data(), d.size());
+            st.folders->Write("\n", 1);
+            bool map = false;
+            const int p = DumpPriority(d, map);
+            if (p >= 0) pick[p].push_back(d);
+        });
+    }
+    // 2 回目以降: 写すフォルダの名前だけ残して開く（マップは数が多いので別に開く）
+    auto copyPass = [&](const std::vector<std::string> &dirs, bool mapPass) -> bool {
+        if (dirs.empty()) return true;
+        Handle h;
+        u64 off = 0, size = 0;
+        if (!open(h, off, size)) { error = label + " を開けません"; return false; }
+        struct C { Handle h; ~C() { FSFILE_Close(h); } } c{h};
+        RomfsSource src(h, off, size);
+        rnd::Arc0 a;
+        if (!a.Open(src, error, dirs)) { error = label + ": " + error; return false; }
+        size_t total = 0, done = 0;
+        for (const std::string &d : dirs) total += a.ListFolder(d).size();
+        for (const std::string &d : dirs) {
+            const std::string outDir = st.root + "/" + label + "/" + d.substr(0, d.size() - 1);
+            const std::string m = mapPass ? d.substr(13, d.size() - 14) : std::string();   // マップの名前
+            for (const std::string &n : a.ListFolder(d)) {
+                st.prog->Files(done++, total, label + "/" + d + n);
+                const int i = a.Find(d + n);
+                if (i < 0) continue;
+                const u32 fsize = a.FileAt(i).size;
+                auto rd = [&](u32 pos, void *buf, u32 k) { return a.ReadRange(i, pos, buf, k); };
+                if (!mapPass) {
+                    const bool ok = DumpWrite(st, outDir, n, fsize, rd);
+                    const std::string l = Utils::Format("%s/%s%s\t%lu\t%s\n", label.c_str(), d.c_str(), n.c_str(), (unsigned long)fsize, ok ? "copied" : "-");
+                    st.list->Write(l.data(), l.size());
+                    continue;
+                }
+                // マップ: 敵の表・宝箱の表だけ。<マップ>.pck は中を見る
+                auto wanted = [&](const std::string &x) { return x.compare(0, m.size() + 4, m + "_enc") == 0 || x.compare(0, m.size() + 5, m + "_tbox") == 0; };
+                if (wanted(n)) {
+                    const bool ok = DumpWrite(st, outDir, n, fsize, rd);
+                    const std::string l = Utils::Format("%s/%s%s\t%lu\t%s\n", label.c_str(), d.c_str(), n.c_str(), (unsigned long)fsize, ok ? "copied" : "-");
+                    st.list->Write(l.data(), l.size());
+                } else if (n == m + ".pck") {
+                    const bool ok = rnd::XpckList([&](size_t o, void *buf, size_t k) { return a.ReadRange(i, o, buf, k); }, fsize,
+                        [&](const std::string &inner, const rnd::XpckEntry &e) {
+                            if (!wanted(inner)) return true;
+                            const bool w = e.offset != SIZE_MAX &&
+                                           DumpWrite(st, outDir + "/" + n, inner, u32(e.size), [&](u32 pos, void *buf, u32 k) { return a.ReadRange(i, e.offset + pos, buf, k); });
+                            const std::string l = Utils::Format("%s/%s%s/%s\t%lu\t%s\n", label.c_str(), d.c_str(), n.c_str(), inner.c_str(), (unsigned long)e.size, w ? "copied" : "-");
+                            st.list->Write(l.data(), l.size());
+                            return true;
+                        });
+                    if (!ok) { const std::string l = label + "/" + d + n + "\tpck を読めません\n"; st.list->Write(l.data(), l.size()); }
+                }
+            }
+        }
+        return true;
+    };
+    // 名前を残すフォルダが多いとメモリが足りないので、150 フォルダずつ開き直す
+    for (int p = 0; p < 4; p++) {
+        for (size_t at = 0; at < pick[p].size(); at += 150) {
+            const size_t end = at + 150 < pick[p].size() ? at + 150 : pick[p].size();
+            st.prog->Step(label + Utils::Format(p == 3 ? " のマップを写しています（%u/%u）" : " を写しています（%u/%u）", unsigned(end), unsigned(pick[p].size())));
+            if (!copyPass(std::vector<std::string>(pick[p].begin() + at, pick[p].begin() + end), p == 3)) return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
 void DumpTextEntry(MenuEntry *) {
+    const std::string root = PluginDir() + "/text_dump";
     if (!(MessageBox("名前の表を書き出す",
-                     "日本語の名前を解析するため、ゲームの fa から名前の表などを\n" + std::string(kPluginDir) +
-                         "/text_dump/\nに写します（数 MB・少し時間がかかります）。\nよろしいですか？",
+                     "解析のため、ゲームの fa から表のファイルを\n" + root + "/\nに写します（数十 MB・時間がかかります）。\nよろしいですか？",
                      DialogType::DialogYesNo))()) return;
     std::string text, error;
     {
         SlotSession session;
         if (!session.ok) { MessageBox("SD を開けません")(); return; }
-        const std::string root = std::string(kPluginDir) + "/text_dump";
         SdMakeDirs(root);
-        // 1 回目: フォルダを 1 つずつ見て、写すフォルダを決める。全部のフォルダは一覧を作らずに folders.txt へ直接書く
-        //（4000 以上あるので、メモリに持つと 2 回目に開く時のメモリが足りなくなる）
         Progress prog;
-        prog.SetTitle("3ds-Randomizer  名前の表を書き出しています");
+        prog.SetTitle("3ds-Randomizer  表を書き出しています");
         prog.SetBottomTitle("書き出し中");
-        prog.SetPhase("1/2 フォルダを調べています", 0, 50);
-        prog.Step("ゲームの fa を開いています");
-        std::vector<std::string> pick;
-        {
-            const std::string fp = root + "/folders.txt";
-            SdDelete(fp);
-            Handle fh = 0;
-            if (R_FAILED(FSUSER_OpenFile(&fh, g_sdmc, fsMakePath(PATH_ASCII, fp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) fh = 0;
-            static u8 fbuf[4096];
-            SdSink fs(fh, fbuf, sizeof fbuf);
-            OriginalFa probe;
-            if (!probe.Open(error)) { if (fh) FSFILE_Close(fh); MessageBox("書き出せません", error)(); return; }
-            auto see = [&](const char *tag, rnd::Arc0 &a) {
-                const std::string head = std::string("# ") + tag + "\n";
-                if (fh) fs.Write(head.data(), head.size());
-                a.ForEachFolder([&](const char *dir) {
-                    const std::string d = dir;
-                    if (fh) { fs.Write(d.data(), d.size()); fs.Write("\n", 1); }
-                    if (d.find("/map/") != std::string::npos) return;
-                    const bool want = d.find("text") != std::string::npos || d.find("msg") != std::string::npos ||
-                                      d == "data/res/character/" || d == "data/res/battle/" || d == "data/res/skill/" || d == "data/res/item/";
-                    if (want && std::find(pick.begin(), pick.end(), d) == pick.end()) pick.push_back(d);
-                });
-            };
-            see("base", probe.base);
-            if (probe.hasUpdate) see("update", probe.update);
-            if (fh) { fs.Flush(); FSFILE_Close(fh); }
-        }
-        // list.txt も少しずつ書く（ファイルの数が多くてもメモリを使わない）
-        const std::string lp = root + "/list.txt";
-        SdDelete(lp);
-        Handle lh = 0;
-        if (R_FAILED(FSUSER_OpenFile(&lh, g_sdmc, fsMakePath(PATH_ASCII, lp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) lh = 0;
-        static u8 lbuf[4096];
-        SdSink ls(lh, lbuf, sizeof lbuf);
-        auto list = [&](const std::string &t) { if (lh) ls.Write(t.data(), t.size()); };
-        struct LClose { Handle &h; SdSink &s; ~LClose() { if (h) { s.Flush(); FSFILE_Close(h); } } } lclose{lh, ls};
-        list("# 3ds-Randomizer " + std::string(PLUGIN_VERSION) + " 名前の表の書き出し（全部のフォルダは folders.txt）\n# 写したフォルダ\n");
-        for (const std::string &d : pick) list(d + "\n");
-        // 2 回目: 選んだフォルダの名前を残して開き、ファイルを写す
-        prog.SetPhase("2/2 ファイルを写しています", 50, 1000);
-        prog.Step("ゲームの fa をもう一度開いています");
-        OriginalFa orig;
-        if (!orig.Open(error, pick)) { MessageBox("書き出せません", error)(); return; }
-        // 進み具合のために、先に全部のファイルの数を数える
-        size_t totalFiles = 0, doneFiles = 0;
-        for (rnd::Arc0 *a : {&orig.base, orig.hasUpdate ? &orig.update : nullptr})
-            if (a) for (const std::string &d : pick) totalFiles += a->ListFolder(d).size();
-        static u8 buf[32 * 1024];
-        unsigned files = 0, skipped = 0;
-        u64 bytes = 0;
-        auto dump = [&](rnd::Arc0 &a, const char *tag) {
-            list(std::string("\n# ") + tag + Utils::Format("（%u ファイル）\n", unsigned(a.FileCount())));
-            for (const std::string &d : pick) {
-                for (const std::string &n : a.ListFolder(d)) {
-                    const int i = a.Find(d + n);
-                    if (i < 0) continue;
-                    const u32 size = a.FileAt(i).size;
-                    prog.Files(doneFiles++, totalFiles, std::string(tag) + "/" + d + n);
-                    list(Utils::Format("%s%s\t%lu\n", d.c_str(), n.c_str(), (unsigned long)size));
-                    if (size > (8u << 20) || bytes + size > (96ull << 20)) { skipped++; continue; }   // 大きすぎるものは写さない
-                    const std::string dir = root + "/" + tag + "/" + d.substr(0, d.size() - 1);
-                    SdMakeDirs(dir);
-                    const std::string path = dir + "/" + n;
-                    SdDelete(path);
-                    Handle h;
-                    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { skipped++; continue; }
-                    bool ok = true;
-                    for (u32 pos = 0; ok && pos < size;) {
-                        const u32 k = size - pos < sizeof buf ? size - pos : u32(sizeof buf);
-                        u32 w = 0;
-                        ok = a.ReadRange(i, pos, buf, k) && R_SUCCEEDED(FSFILE_Write(h, &w, pos, buf, k, 0)) && w == k;
-                        pos += k;
-                    }
-                    FSFILE_Close(h);
-                    if (!ok) { SdDelete(path); skipped++; continue; }
-                    files++;
-                    bytes += size;
-                }
+        // 書き出す一覧のファイル（少しずつ書く）
+        struct Out {
+            Handle h = 0;
+            u8 buf[4096];
+            std::unique_ptr<SdSink> s;
+            Out(const std::string &path) {
+                SdDelete(path);
+                if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) h = 0;
+                s.reset(new SdSink(h, buf, sizeof buf));
             }
+            void Put(const std::string &t) { if (h) s->Write(t.data(), t.size()); }
+            ~Out() { if (h) { s->Flush(); FSFILE_Close(h); } }
         };
-        dump(orig.base, "base");
-        if (orig.hasUpdate) dump(orig.update, "update");
+        std::unique_ptr<Out> romfs(new Out(root + "/romfs.txt")), list(new Out(root + "/list.txt")), folders(new Out(root + "/folders.txt"));
+        const Game::Info &g = Game::Current();
+        const std::string head = "# 3ds-Randomizer " + std::string(PLUGIN_VERSION) + Utils::Format(" / %s / %016llX\n", g.name, (unsigned long long)g.title);
+        romfs->Put(head); list->Put(head); folders->Put(head);
+        // RomFS のルートの一覧と、fa の名前
+        std::vector<std::pair<bool, std::string>> fas;
+        for (bool update : {false, true}) {
+            Handle h = 0;
+            if (R_FAILED(update ? OpenUpdateRomfs(h) : OpenOwnRomfs(h))) { romfs->Put(update ? "# update: なし\n" : "# base: 開けません\n"); continue; }
+            romfs->Put(update ? "# update\n" : "# base\n");
+            ForEachRootFile(h, [&](const std::string &n, u64, u64 sz) {
+                romfs->Put(Utils::Format("%s\t%llu\n", n.c_str(), (unsigned long long)sz));
+                if (n.size() > 3 && n.compare(n.size() - 3, 3, ".fa") == 0) fas.push_back({update, n});
+                return true;
+            });
+            FSFILE_Close(h);
+        }
+        romfs.reset();
+        if (fas.empty()) { MessageBox("書き出せません", "RomFS に fa が見つかりません\n" + root + "/romfs.txt を送ってください")(); return; }
+        DumpState st;
+        st.root = root;
+        st.prog = &prog;
+        st.list = list->s.get();
+        st.folders = folders->s.get();
+        std::string failed;
+        for (size_t k = 0; k < fas.size(); k++) {
+            prog.SetPhase(Utils::Format("%u/%u ", unsigned(k + 1), unsigned(fas.size())) + (fas[k].first ? "update/" : "base/") + fas[k].second,
+                          int(1000 * k / fas.size()), int(1000 * (k + 1) / fas.size()));
+            std::string e;
+            if (!DumpOneFa(st, fas[k].first, fas[k].second, e)) failed += "\n" + e;
+        }
         prog.Finish();
-        text = Utils::Format("%u ファイル（%llu KB）を写しました", files, (unsigned long long)(bytes >> 10)) +
-               (skipped ? Utils::Format("\n写さなかったもの: %u（大きすぎる・書けない）", skipped) : std::string()) +
+        text = Utils::Format("fa %u 個から %u ファイル（%llu KB）を写しました", unsigned(fas.size()), st.files, (unsigned long long)(st.bytes >> 10)) +
+               (st.skipped ? Utils::Format("\n写さなかったもの: %u（大きすぎる・書けない）", st.skipped) : std::string()) +
+               (failed.empty() ? std::string() : "\n読めなかった fa:" + failed) +
                "\n場所: " + root + "\nフォルダごと zip にして送ってください";
     }
     MessageBox("名前の表を書き出す", text)();

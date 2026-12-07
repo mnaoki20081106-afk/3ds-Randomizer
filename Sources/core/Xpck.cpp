@@ -1,8 +1,10 @@
 #include "Xpck.hpp"
 #include "Level5Compress.hpp"
+#include <cstdint>
 
 namespace rnd {
-bool XpckFind(const std::function<bool(size_t, void *, size_t)> &read, size_t size, const std::string &name, XpckEntry &entry) {
+bool XpckList(const std::function<bool(size_t, void *, size_t)> &read, size_t size,
+              const std::function<bool(const std::string &, const XpckEntry &)> &fn) {
     uint8_t h[0x14];
     if (size < sizeof h || !read(0, h, sizeof h) || RdU32(h) != 0x4B435058) return false;   // "XPCK"
     const size_t fileCount = ((h[5] & 0xF) << 8) | h[4];
@@ -18,15 +20,27 @@ bool XpckFind(const std::function<bool(size_t, void *, size_t)> &read, size_t si
         size_t no = RdU16(e + 4);
         std::string n;
         while (no < names.size() && names[no]) n += char(names[no++]);
-        if (n != name) continue;
         size_t off = ((size_t(e[10]) << 16) | RdU16(e + 6)) << 2;
         size_t sz = (size_t(e[11]) << 16) | RdU16(e + 8);
-        if (dataOff + off + sz > size) return false;
+        if (dataOff + off + sz > size) { if (!fn(n, XpckEntry{SIZE_MAX, 0})) return true; continue; }   // 範囲外（印だけ渡す）
+        XpckEntry entry;
         entry.offset = dataOff + off;
         entry.size = sz;
-        return true;
+        if (!fn(n, entry)) return true;
     }
-    return false;
+    return true;
+}
+
+bool XpckFind(const std::function<bool(size_t, void *, size_t)> &read, size_t size, const std::string &name, XpckEntry &entry) {
+    bool found = false;
+    const bool ok = XpckList(read, size, [&](const std::string &n, const XpckEntry &e) {
+        if (n != name) return true;
+        if (e.offset == SIZE_MAX) return false;   // 前と同じ: 探していたファイルが範囲外なら見つからない
+        entry = e;
+        found = true;
+        return false;
+    });
+    return ok && found;
 }
 
 bool XpckFind(const Bytes &pck, const std::string &name, XpckEntry &entry) {
