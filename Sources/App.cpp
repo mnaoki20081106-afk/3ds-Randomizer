@@ -425,11 +425,13 @@ public:
     void Finish() { _overall = 1000; _step = "完了"; Draw(true); }
     void SetTitle(const std::string &t) { _title = t; }
     // 保存・リストア: 何個目のファイルか
-    void Files(size_t done, size_t total) {
+    void Files(size_t done, size_t total, const std::string &name = std::string()) {
         if (total) _overall = _lo + int(u64(_hi - _lo) * done / total);
-        _step = Utils::Format("%u / %u ファイル", unsigned(done), unsigned(total));
+        _step = Utils::Format("%u / %u ファイル", unsigned(done), unsigned(total)) + (name.empty() ? "" : "  " + name);
         Draw(false);
     }
+    // 下画面の見出し（初めは「生成中」）
+    void SetBottomTitle(const std::string &t) { _botTitle = t; }
 
 private:
     void Draw(bool force) {
@@ -465,7 +467,7 @@ private:
 
             ui::Canvas bot(320, 240, true);   // ピクセルバッファを使わない（生成中はメモリを空けておく）
             ui::DrawWindow(bot);
-            ui::DrawTitle(bot, "生成中", 310);
+            ui::DrawTitle(bot, _botTitle, 310);
             bot.TextC({20, 60, 280, 20}, _phase, ui::pal::Accent);
             // 全体のゲージ
             const ui::Rect bar{20, 96, 280, 24};
@@ -489,6 +491,7 @@ private:
     u64 _done = 0, _total = 0;
     int _lo = 0, _hi = 0, _sub = 0, _overall = 0, _decile = -1;
     size_t _free = 0;
+    std::string _botTitle = "生成中";
 };
 
 std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
@@ -1122,6 +1125,7 @@ void ShowFailure(const char *title, const std::string &error) {
 bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     Progress prog;
     prog.SetTitle("3ds-Randomizer  ランダム化を保存しています");
+    prog.SetBottomTitle("保存中");
     prog.SetPhase("元の fa を開いています", 0, 50);
     prog.Step("ゲームの RomFS");
     const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp";
@@ -1180,6 +1184,7 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
 bool DoRestoreSlot(int slot, std::string &error) {
     Progress prog;
     prog.SetTitle("3ds-Randomizer  保存したランダム化に戻しています");
+    prog.SetBottomTitle("戻しています");
     prog.SetPhase("元の fa を開いています", 0, 50);
     prog.Step("ゲームの RomFS");
     Handle sh;
@@ -1489,6 +1494,11 @@ void DumpTextEntry(MenuEntry *) {
         SdMakeDirs(root);
         // 1 回目: フォルダを 1 つずつ見て、写すフォルダを決める。全部のフォルダは一覧を作らずに folders.txt へ直接書く
         //（4000 以上あるので、メモリに持つと 2 回目に開く時のメモリが足りなくなる）
+        Progress prog;
+        prog.SetTitle("3ds-Randomizer  名前の表を書き出しています");
+        prog.SetBottomTitle("書き出し中");
+        prog.SetPhase("1/2 フォルダを調べています", 0, 50);
+        prog.Step("ゲームの fa を開いています");
         std::vector<std::string> pick;
         {
             const std::string fp = root + "/folders.txt";
@@ -1527,8 +1537,14 @@ void DumpTextEntry(MenuEntry *) {
         list("# 3ds-Randomizer " + std::string(PLUGIN_VERSION) + " 名前の表の書き出し（全部のフォルダは folders.txt）\n# 写したフォルダ\n");
         for (const std::string &d : pick) list(d + "\n");
         // 2 回目: 選んだフォルダの名前を残して開き、ファイルを写す
+        prog.SetPhase("2/2 ファイルを写しています", 50, 1000);
+        prog.Step("ゲームの fa をもう一度開いています");
         OriginalFa orig;
         if (!orig.Open(error, pick)) { MessageBox("書き出せません", error)(); return; }
+        // 進み具合のために、先に全部のファイルの数を数える
+        size_t totalFiles = 0, doneFiles = 0;
+        for (rnd::Arc0 *a : {&orig.base, orig.hasUpdate ? &orig.update : nullptr})
+            if (a) for (const std::string &d : pick) totalFiles += a->ListFolder(d).size();
         static u8 buf[32 * 1024];
         unsigned files = 0, skipped = 0;
         u64 bytes = 0;
@@ -1539,6 +1555,7 @@ void DumpTextEntry(MenuEntry *) {
                     const int i = a.Find(d + n);
                     if (i < 0) continue;
                     const u32 size = a.FileAt(i).size;
+                    prog.Files(doneFiles++, totalFiles, std::string(tag) + "/" + d + n);
                     list(Utils::Format("%s%s\t%lu\n", d.c_str(), n.c_str(), (unsigned long)size));
                     if (size > (8u << 20) || bytes + size > (96ull << 20)) { skipped++; continue; }   // 大きすぎるものは写さない
                     const std::string dir = root + "/" + tag + "/" + d.substr(0, d.size() - 1);
@@ -1563,6 +1580,7 @@ void DumpTextEntry(MenuEntry *) {
         };
         dump(orig.base, "base");
         if (orig.hasUpdate) dump(orig.update, "update");
+        prog.Finish();
         text = Utils::Format("%u ファイル（%llu KB）を写しました", files, (unsigned long long)(bytes >> 10)) +
                (skipped ? Utils::Format("\n写さなかったもの: %u（大きすぎる・書けない）", skipped) : std::string()) +
                "\n場所: " + root + "\nフォルダごと zip にして送ってください";
