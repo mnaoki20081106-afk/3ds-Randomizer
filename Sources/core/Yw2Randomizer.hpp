@@ -148,6 +148,8 @@ private:
 // 値が整数 1（等倍）の欄は種類を整数に、それ以外（小数のビット）は種類を小数にする。直した妖怪の数を返す。形が違えば -1
 int FixAttributeTypes(Bytes &param);
 
+class JpNames;
+
 class Yw2Randomizer {
 public:
     Yw2Randomizer(FileStore &files, const Options &opt) : _files(&files), _opt(opt), _rng(opt.seed) {}
@@ -156,6 +158,9 @@ public:
     // 2 段目: 書き出した fa の FileStore（SetOutputs 済み）に替えて、マップ・ショップをその場で書き換える
     // restore: 差分のとき。今回変えない項目も元の中身を書き戻す（前回の結果を残さない）
     bool RunInPlace(FileStore &files, bool restore, const std::function<void(const char *)> &step, std::string &error);
+    // ログ・検索で使う日本語の名前（無ければ元の exe の英語名）。names は使う間ずっと残しておく
+    void SetNames(const JpNames *names) { _names = names; }
+    const JpNames *Names() const { return _names; }
     // ランダム化のログ（random_log.txt）
     std::string Log() const;
     void WriteLog(const std::function<void(const char *)> &out) const;
@@ -192,5 +197,8 @@ private:
     std::vector<Evolution> _evolutions;
     std::vector<Fusion> _fusions;
     std::vector<std::string> _notes;   // ログに書く補足
+    struct LegendNote { uint32_t id, seal[8]; };
+    std::vector<LegendNote> _legendNotes;   // 名前はログを書く時に（日本語の名前はランダム化の後で読むので）
+    const JpNames *_names = nullptr;
 };
 } // namespace rnd

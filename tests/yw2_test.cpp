@@ -6,6 +6,8 @@
 #include "Yw2Randomizer.hpp"
 #include "SaveSlot.hpp"
 #include "Search.hpp"
+#include "JpNames.hpp"
+#include "Sjis.hpp"
 #include <set>
 
 using namespace rnd;
@@ -252,7 +254,41 @@ int main(int, char **argv) {
     CHECK(ReadPath(ob, "data/res/battle/common_enc_0.03a.cfg.bin", a) && ReadPath(ou, "data/res/battle/common_enc_0.03a.cfg.bin", b) && a == b);
     CHECK(RdI32(a.data() + 16 + 12 + 12) == 30);
 
+    // 日本語の名前（元の fa の文字の表から。更新データの方が使われる）
+    JpNames names;
+    if (!names.Load(store, r, err)) { std::printf("NG names: %s\n", err.c_str()); return 1; }
+    r.SetNames(&names);
+    {
+        CHECK(names.Count(NameKind::Yokai) == 6);
+        CHECK(std::string(names.Find(NameKind::Yokai, 0xC16DAFA4)) == "武士ニャン");   // ふりがなを外す・複数形（1 番目が 1）は使わない
+        CHECK(std::string(names.Find(NameKind::Yokai, 0xAA720DA6)) == "筆ノ介改");     // 更新データの名前
+        CHECK(std::string(names.Find(NameKind::Yokai, 0x11111111)) == "ｶﾀｶﾅ妖怪");     // 半角カナ
+        CHECK(std::string(names.Find(NameKind::Yokai, 0x22222222)) == "ほし★");
+        CHECK(std::string(names.Find(NameKind::Yokai, 0x33333333)) == "まる…");
+        CHECK(std::string(names.Find(NameKind::Yokai, 0x44444444)) == "大妖怪");      // ふりがなが 2 つ
+        CHECK(!names.Find(NameKind::Yokai, 0x55555555) && YokaiDisplayName(&names, 0x55555555) == "0x55555555");   // 名前の番号 0
+        CHECK(!names.Find(NameKind::Yokai, 0x66666666));
+        // 技: 元の exe の表の全部（名前の番号 0 のとりつき 1 つは英語名）
+        const size_t cmds = yw2::kAttacksCount + yw2::kTechniquesCount + yw2::kInspiritsCount + yw2::kSoultimatesCount;
+        CHECK(names.Count(NameKind::Command) == cmds - 1);
+        CHECK(std::string(names.Find(NameKind::Command, yw2::kAttacks[0].id)) == "技0");
+        CHECK(!names.Find(NameKind::Command, yw2::kInspirits[0].id));
+        CHECK(DisplayName(&names, NameKind::Command, yw2::kInspirits, yw2::kInspiritsCount, yw2::kInspirits[0].id) == yw2::kInspirits[0].name);
+        CHECK(names.Count(NameKind::Skill) == yw2::kSkillsCount - 1);
+        CHECK(std::string(names.Find(NameKind::Skill, yw2::kSkills[0].id)) == "スキル0");
+        CHECK(DisplayName(&names, NameKind::Skill, yw2::kSkills, yw2::kSkillsCount, yw2::kSkills[yw2::kSkillsCount - 1].id) == yw2::kSkills[yw2::kSkillsCount - 1].name);
+        // アイテム: ITEM_INDEX・装備の条件の番号（まちがい）は使わない
+        CHECK(names.Count(NameKind::Item) == yw2::kItemsCount);
+        for (size_t i = 0; i < yw2::kItemsCount; i++) CHECK(std::string(names.Find(NameKind::Item, yw2::kItems[i].id)) == "アイテム" + std::to_string(i));
+        CHECK(StripRuby("a[b/c]d[e]f[g/h") == "abde]f[g/h" || StripRuby("a[b/c]d[e]f[g/h") == "abd[e]f[g/h");
+        CHECK(SjisToUtf8("\x82\xa0" "A" "\xb1\xff", 5) == "あAｱ?");
+        std::printf("OK 日本語の名前（%s）\n", names.Summary().c_str());
+    }
     std::printf("%s\n", r.Log().c_str());
+    {
+        const std::string log = r.Log();
+        CHECK(log.find("武士ニャン") != std::string::npos && log.find("技") != std::string::npos && log.find("[武/ぶ]") == std::string::npos);
+    }
 
     // 検索: 書き出した fa から読んだ妖怪が、ランダム化した結果（ログと同じ中身）と一致する
     {

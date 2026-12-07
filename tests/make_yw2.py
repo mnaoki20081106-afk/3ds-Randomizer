@@ -33,6 +33,7 @@ for i, pid in enumerate(ids):
     params.append(bytes(e))
     b = bytearray(120)
     struct.pack_into('<I', b, 12, 0x1000 + i); struct.pack_into('<i', b, 68, 2); struct.pack_into('<i', b, 108, tribe[i])
+    if i < 6: struct.pack_into('<I', b, 28, 0x2000 + i)   # 名前の番号（7 体目は 0 = 名前なし。英語か番号になる）
     bases.append(bytes(b))
 evo = u32(340312303, 4294903042, 15, ids[3])
 cp = table(4008683570, params)
@@ -50,6 +51,53 @@ item = 3503128323   # Melon Seeds（アイテム表にある）
 capsule = table(1586445965, [bytes(16) + u32(ids[2]) + bytes(32), bytes(16) + u32(item) + bytes(32)])
 quest = u32(0, 0, 0, 0, 592331920, 4294907139, 2, 1027456556, 592331920, 4294907139, 3, item)
 territory = bytes(700)
+
+# ---- 日本語の名前（テスト用に作った文字。ゲームの文字ではない） ----
+import re
+def cfg(entries):
+    # Level-5 の cfg.bin: entries は (項目名, [値]) 。値は int / str（Shift-JIS で文字の表へ）/ None
+    body, strs, keys = b'', b'', []
+    for name, vals in entries:
+        if name not in keys: keys.append(name)
+        types = bytearray((len(vals) + 3) // 4)
+        enc = b''
+        for k, v in enumerate(vals):
+            t = 1 if isinstance(v, int) else 0
+            types[k // 4] |= t << (k % 4 * 2)
+            if isinstance(v, int): enc += u32(v)
+            elif v is None: enc += u32(0xffffffff)
+            else: enc += u32(len(strs)); strs += v.encode('cp932') + b'\0'
+        e = u32(zlib.crc32(name.encode())) + bytes([len(vals)]) + bytes(types)
+        while (16 + len(body) + len(e)) % 4: e += b'\0'
+        body += e + enc
+    soff = 16 + len(body)
+    while soff % 16: body += b'\0'; soff += 1
+    out = u32(len(entries), soff, len(strs), 0) + body + strs
+    while len(out) % 16: out += b'\0'
+    kn = b''; kt = b''
+    for k in keys: kt += u32(zlib.crc32(k.encode()), len(kn)); kn += k.encode() + b'\0'
+    return out + u32(0, len(keys), 16 + len(kt), len(kn)) + kt + kn
+def noun(tid, name): return ('NOUN_INFO', [tid, 0, None, None, None, name, None])
+def text(nouns):
+    return cfg([('TEXT_INFO_BEGIN', [1]), ('TEXT_INFO', [7, 0, 'ちがう']), ('TEXT_INFO_END', []), ('NOUN_INFO_BEGIN', [len(nouns)])] + nouns + [('NOUN_INFO_END', [])])
+def exe_ids(table):
+    src = open(__file__.rsplit('/', 1)[0] + '/../Sources/core/Yw2Tables.cpp').read()
+    b = src[src.index('const IdName %s[] = {' % table):]
+    return [int(x, 16) for x in re.findall(r'\{0x([0-9A-Fa-f]+)u', b[:b.index('};')])]
+yokai_names = ['[武/ぶ]士ニャン', '筆ノ介', 'ｶﾀｶﾅ妖怪', 'ほし★', 'まる…', '[大/おお][妖/よう]怪']
+chara_text_base = text([noun(0x2000 + i, n) for i, n in enumerate(yokai_names)] + [('NOUN_INFO', [0x2000, 1, None, None, None, 'ぶしニャンたち', None])])
+chara_text_upd = text([noun(0x2000 + i, n + ('改' if i == 1 else '')) for i, n in enumerate(yokai_names)])   # 更新データの名前が使われる
+cmd_ids = [x for t in ('kAttacks', 'kTechniques', 'kInspirits', 'kSoultimates') for x in exe_ids(t)]
+unnamed_cmd = exe_ids('kInspirits')[0]   # 実物と同じく名前の番号 0 のとりつき → 英語名
+battle_command = cfg([('BATTLE_COMMAND_INFO', [c, 0 if c == unnamed_cmd else 0x30000 + j, 2, 5]) for j, c in enumerate(cmd_ids)])
+skill_text = text([noun(0x30000 + j, '[技/わざ]%d' % j) for j in range(len(cmd_ids))])
+skill_ids = exe_ids('kSkills')
+chara_ability = cfg([('CHARA_ABILITY_CONFIG_INFO', [c, 0x40000 + j]) for j, c in enumerate(skill_ids)])
+ability_text = text([noun(0x40000 + j, 'スキル%d' % j) for j in range(len(skill_ids) - 1)])   # 最後のスキルは文字が無い → 英語名
+item_ids = exe_ids('kItems')
+item_config = cfg([('ITEM_INDEX_BEGIN', [1])] + [('ITEM_INDEX', [c, 0x5FFFF]) for c in item_ids] + [('ITEM_INDEX_END', [])] +
+                  [('ITEM_CONSUME', [c, 0x50000 + j, 3]) for j, c in enumerate(item_ids)] + [('ITEM_EQUIP_COND', [item_ids[0], 0x5FFFF])])
+item_text = text([noun(0x50000 + j, 'アイテム%d' % j) for j in range(len(item_ids))] + [noun(0x5FFFF, 'まちがい')])
 def shop(n): return table(1828454938, [bytes(12) + u32(item, 50) + bytes(32)] * n, skip8=False) + bytes(300)
 # マップの pck（XPCK）: 野生の表と宝箱
 def xpck(files):
@@ -85,7 +133,13 @@ base_files = {
     'data/res/shop/shop_big.cfg.bin': bytes((i * 7) & 0xff for i in range(80003)),   # 保存の塊の境目を試す（ショップとしては読まない）
     'data/res/map/t101d01/t101d01.pck': b'OLD-PCK',   # 更新データ側が新しい
     'data/res/map/t131g00/t131g00.pck': t131,
-    'data/res/text/chara_text_ja.cfg.bin': b'text' * 100,
+    'data/res/text/chara_text_ja.cfg.bin': chara_text_base,
+    'data/res/text/skill_text_ja.cfg.bin': skill_text,
+    'data/res/text/chara_ability_text_ja.cfg.bin': ability_text,
+    'data/res/text/item_text_ja.cfg.bin': item_text,
+    'data/res/battle/battle_command_0.04d.cfg.bin': battle_command,
+    'data/res/skill/chara_ability_0.04b.cfg.bin': chara_ability,
+    'data/res/item/item_config_0.04b.cfg.bin': item_config,
     'data/big.bin': bytes(range(256)) * 4000,
     'data/res/map/common/common_obj.bin': b'COMMON' * 20,   # 実物と同じく、フォルダ名と同じ .pck が無いマップのフォルダ
 }
@@ -111,7 +165,7 @@ update_files = {
     'data/res/map/t101d01/t101d01.pck': pck,
     'data/res/battle/common_enc_0.03a.cfg.bin': common_enc,
     'data/res/update_only.bin': b'UPD',
-    'data/res/text/chara_text_ja.cfg.bin': b'TEXT' * 120,   # 更新データで中身が変わった普通のファイル
+    'data/res/text/chara_text_ja.cfg.bin': chara_text_upd,   # 更新データで中身が変わった普通のファイル（名前も 1 つ違う）
 }
 
 def arc0(files, path):

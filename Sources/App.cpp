@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include "Arc0.hpp"
+#include "JpNames.hpp"
 #include "SaveSlot.hpp"
 #include "Search.hpp"
 #include "SearchScreen.hpp"
@@ -721,6 +722,15 @@ bool DoGenerate(std::string &error, std::string &report) {
     prog.Finish();
     // ランダム化の内容: 1 行ずつ書く（まとめた文字列を作らない）。表などはここで先に捨てる
     store.DropCache();
+    // 名前は日本語で（元の fa の文字の表から。ランダム化では変えないファイル）。読めなければ英語のまま
+    rnd::JpNames names;
+    bool jpNames;
+    {
+        std::string e;
+        jpNames = names.Load(store, r, e);
+        if (!jpNames) Trace("  日本語の名前を読めなかった物は英語にしました: " + e);
+        r.SetNames(&names);
+    }
     // fa と同じく libctru の SD 操作で書く（CTRPF の File とは混ぜない）
     {
         const std::string logPath = std::string(kPluginDir) + "/" + kLogFile;
@@ -749,7 +759,8 @@ bool DoGenerate(std::string &error, std::string &report) {
     {
         std::string e;
         size_t count = 0;
-        const std::string key = IndexKey();
+        // 日本語の名前が読めなかった時は鍵を変えておく（次の検索で作り直す）
+        const std::string key = IndexKey() + (jpNames ? "" : " names=en");
         if (!WriteIndexFile([&](rnd::Sink &out, std::string &) { return rnd::WriteIndex(r, key, out, count); }, e)) {
             SdDelete(IndexPath());   // 古いものは残さない（検索の時に fa から作り直す）
             Trace("  検索用ファイル: " + e);

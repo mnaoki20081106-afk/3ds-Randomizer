@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include "JpNames.hpp"
+#include "Search.hpp"
 #include "Xpck.hpp"
 #include "Yw2Tables.hpp"
 
@@ -90,20 +92,6 @@ const char *NameOf(const yw2::IdName *t, size_t n, uint32_t id) {
 }
 bool InTable(const yw2::IdName *t, size_t n, uint32_t id) { return NameOf(t, n, id) != nullptr; }
 
-std::string YokaiName(uint32_t paramId) {
-    if (const char *n = NameOf(yw2::kYokaiScoutable, yw2::kYokaiScoutableCount, paramId)) return n;
-    if (const char *n = NameOf(yw2::kYokaiStatic, yw2::kYokaiStaticCount, paramId)) return n;
-    if (const char *n = NameOf(yw2::kYokaiBoss, yw2::kYokaiBossCount, paramId)) return n;
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "0x%08X", unsigned(paramId));
-    return buf;
-}
-std::string IdName(const yw2::IdName *t, size_t n, uint32_t id) {
-    if (const char *s = NameOf(t, n, id)) return s;
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "0x%08X", unsigned(id));
-    return buf;
-}
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -660,12 +648,9 @@ bool Yw2Randomizer::RandomizeLegendary(std::string &error) {
         }
         WrU32(e + 84, 8);
         WrU32(e + 88, 0);
-        char buf[160];
-        std::snprintf(buf, sizeof buf, "レジェンド %d: %s", j + 1, YokaiName(id).c_str());
-        std::string note = buf;
-        note += " / 封印:";
-        for (int r = 0; r < 8; r++) note += " " + YokaiName(RdU32(e + 20 + r * 8));
-        _notes.push_back(note);
+        LegendNote note{id, {}};
+        for (int r = 0; r < 8; r++) note.seal[r] = RdU32(e + 20 + r * 8);
+        _legendNotes.push_back(note);
     }
     _files->MarkChanged(kLegend);
     return true;
@@ -999,9 +984,21 @@ bool Yw2Randomizer::RunInPlace(FileStore &files, bool restore, const std::functi
 
 // 1 行ずつ out に渡す（全部を 1 つの文字列にすると、生成直後のメモリが足りない時に CTRPF ごと落ちる）
 void Yw2Randomizer::WriteLog(const std::function<void(const char *)> &out) const {
-    char buf[512];
+    // 名前は日本語（読めなければ元の exe の英語名）
+    auto YokaiName = [&](uint32_t id) { return YokaiDisplayName(_names, id); };
+    auto Cmd = [&](const yw2::IdName *t, size_t n, uint32_t id) { return DisplayName(_names, NameKind::Command, t, n, id); };
+    auto Skill = [&](uint32_t id) { return DisplayName(_names, NameKind::Skill, yw2::kSkills, yw2::kSkillsCount, id); };
+    auto Item = [&](uint32_t id) { return DisplayName(_names, NameKind::Item, yw2::kItems, yw2::kItemsCount, id); };
+    static char buf[768];   // スタックには置かない
     std::snprintf(buf, sizeof buf, "Random seed: %u\n\n", unsigned(_rng.Seed()));
     out(buf);
+    for (size_t j = 0; j < _legendNotes.size(); j++) {
+        const LegendNote &n = _legendNotes[j];
+        std::string note = "レジェンド " + std::to_string(j + 1) + ": " + YokaiName(n.id) + " / 封印:";
+        for (uint32_t s : n.seal) note += " " + YokaiName(s);
+        out(note.c_str());
+        out("\n");
+    }
     for (const std::string &n : _notes) { out(n.c_str()); out("\n"); }
     out("\nYo-kai Information:\n");
     for (const Yokai &y : _yokais) {
@@ -1009,15 +1006,14 @@ void Yw2Randomizer::WriteLog(const std::function<void(const char *)> &out) const
         std::snprintf(buf, sizeof buf,
                       "- %s: 種族 %s / ランク %c%s%s / HP %d-%d 力 %d-%d 妖 %d-%d 守 %d-%d 速 %d-%d\n"
                       "    こうげき %s / 妖術 %s / とりつき %s / ひっさつ %s / スキル %s / ドロップ %s, %s\n",
-                      YokaiName(y.paramId).c_str(), y.tribe >= 0 && size_t(y.tribe) < yw2::kTribesCount ? yw2::kTribes[y.tribe] : "?",
+                      YokaiName(y.paramId).c_str(), TribeName(y.tribe),
                       "EDCBAS"[y.rank >= 0 && y.rank < 6 ? y.rank : 0], y.isRare ? " レア" : "", y.isLegendary ? " レジェンド" : "",
                       y.minStat[0], y.maxStat[0], y.minStat[1], y.maxStat[1], y.minStat[2], y.maxStat[2], y.minStat[3], y.maxStat[3],
-                      y.minStat[4], y.maxStat[4], IdName(yw2::kAttacks, yw2::kAttacksCount, y.attack).c_str(),
-                      IdName(yw2::kTechniques, yw2::kTechniquesCount, y.technique).c_str(),
-                      IdName(yw2::kInspirits, yw2::kInspiritsCount, y.inspirit).c_str(),
-                      IdName(yw2::kSoultimates, yw2::kSoultimatesCount, y.soultimate).c_str(),
-                      IdName(yw2::kSkills, yw2::kSkillsCount, y.skill).c_str(), IdName(yw2::kItems, yw2::kItemsCount, y.drop[0]).c_str(),
-                      IdName(yw2::kItems, yw2::kItemsCount, y.drop[1]).c_str());
+                      y.minStat[4], y.maxStat[4], Cmd(yw2::kAttacks, yw2::kAttacksCount, y.attack).c_str(),
+                      Cmd(yw2::kTechniques, yw2::kTechniquesCount, y.technique).c_str(),
+                      Cmd(yw2::kInspirits, yw2::kInspiritsCount, y.inspirit).c_str(),
+                      Cmd(yw2::kSoultimates, yw2::kSoultimatesCount, y.soultimate).c_str(),
+                      Skill(y.skill).c_str(), Item(y.drop[0]).c_str(), Item(y.drop[1]).c_str());
         out(buf);
     }
     out("\nEvolution Information:\n");
@@ -1030,7 +1026,7 @@ void Yw2Randomizer::WriteLog(const std::function<void(const char *)> &out) const
     for (const Fusion &f : _fusions) {
         if (f.baseIsItem || f.evolveToIsItem) continue;
         std::snprintf(buf, sizeof buf, "- %s + %s -> %s\n", YokaiName(f.base).c_str(),
-                      f.materialIsItem ? IdName(yw2::kItems, yw2::kItemsCount, f.material).c_str() : YokaiName(f.material).c_str(),
+                      f.materialIsItem ? Item(f.material).c_str() : YokaiName(f.material).c_str(),
                       YokaiName(f.evolveTo).c_str());
         out(buf);
     }
