@@ -1626,6 +1626,10 @@ bool DumpWanted(const std::string &d) {
     static const char *const kTables[] = {"character/", "battle/", "skill/", "item/", "hackslash/", "quest/", "event/", "sys/",
                                           "legend/", "capsule/", "shop/"};
     for (const char *t : kTables) if (rest == t) return true;
+    // スキヤキの詰み対策で書き換えるマップ（YKWrandomizer の FixArea）。中の pck で出現表の形を確かめるため
+    static const char *const kMaps[] = {"t104d07", "t104d01", "t109g00", "t104d05", "t401d01", "t102d03",
+                                        "t101d05", "t404d05", "t404d01", "t104i45", "t108d03", "t102g00"};
+    for (const char *m : kMaps) if (rest == std::string("map/") + m + "/") return true;
     return false;
 }
 
