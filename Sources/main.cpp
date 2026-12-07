@@ -30,7 +30,11 @@ void OnProcessEvent(Process::Event event) {
         Updater::Shutdown();
 }
 
-static const char *RandomizerName() { return App::HasSettings() ? "ランダマイザー（設定済）" : "ランダマイザー（未設定）"; }
+// 「設定済」だけを青（#4778FF）にする。0x18 で CTRPF の色を元に戻すので、後ろの「）」は元の色
+static std::string RandomizerName() {
+    if (!App::HasSettings()) return "ランダマイザー（未設定）";
+    return std::string("ランダマイザー（") + (Color(0x47, 0x78, 0xFF) << std::string("設定済")) + "\x18" + "）";
+}
 
 // 未設定なら設定画面へ。設定済なら「設定して生成」か「今の設定で再生成」を選ぶ
 static void RandomizerEntry(MenuEntry *entry) {
@@ -75,6 +79,9 @@ static void InitMenu(PluginMenu &menu) {
     MenuFolder *test = new MenuFolder("テスト");
     *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
                            "ゲームの RomFS から yw2_a.fa を探して、大きさ・先頭・読み込み速度を表示する");
+    *test += new MenuEntry("fa の表を調べる", nullptr, App::FaTablesEntry,
+                           "元の fa と SD の fa の表（ファイル数・名前表の読み方・主なファイルが見つかるか）を表示する。\n"
+                           "保存や検索で「fa にありません」と出る時に、その画面を送ってください");
     *test += new MenuEntry("空きメモリを見る", nullptr, App::MemoryEntry, "プラグインが今使える空きメモリ（ヒープ）を表示する");
     *test += new MenuEntry("再起動テスト", nullptr, Reboot::TestEntry,
                            "確認ダイアログを出して、はいなら HOME メニューに戻る（fa を作った後に使う処理）");

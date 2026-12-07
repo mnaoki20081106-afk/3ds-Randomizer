@@ -318,6 +318,44 @@ int main(int, char **argv) {
             CHECK(Matches(y, q));
         }
         std::printf("OK 検索（%zu 体、レア %zu、レジェンド %zu）\n", v.size(), rare, leg);
+
+        // 検索用ファイル: 生成の時（ランダム化した表から）と、fa から作った時が同じで、読み直すと元と同じ
+        Bytes gen, fromFa;
+        size_t n1 = 0, n2 = 0;
+        { MemSink k(gen); CHECK(WriteIndex(r, "log=1234:56 fa=789", k, n1)); }
+        { MemSink k(fromFa); CHECK(BuildIndex(st, "log=1234:56 fa=789", k, n2, err)); }
+        if (!(n1 == v.size() && n2 == v.size() && gen == fromFa)) std::printf("%zu %zu %zu\n---\n%s---\n%s", n1, n2, v.size(), std::string(gen.begin(), gen.end()).c_str(), std::string(fromFa.begin(), fromFa.end()).c_str());
+        CHECK(n1 == v.size() && n2 == v.size() && gen == fromFa);
+        MemSource ms(gen);
+        IndexReader ir(ms);
+        std::string key;
+        CHECK(ir.Open(key) && key == "log=1234:56 fa=789");
+        size_t i = 0;
+        std::vector<uint64_t> at;
+        CHECK(ir.ForEach([&](const YokaiInfo &y, uint64_t pos) {
+            if (i >= v.size() || IndexLine(y) != IndexLine(v[i])) return false;
+            if (!(y.name == v[i].name && y.evolveTo == v[i].evolveTo && y.fusion == v[i].fusion && y.drop[1] == v[i].drop[1] &&
+                  y.maxStat[4] == v[i].maxStat[4] && y.rare == v[i].rare && y.legendary == v[i].legendary)) return false;
+            at.push_back(pos);
+            i++;
+            return true;
+        }));
+        CHECK(i == v.size());
+        YokaiInfo back;
+        CHECK(ir.ReadAt(at.back(), back) && IndexLine(back) == IndexLine(v.back()));
+        CHECK(ir.ReadAt(at[0], back) && IndexLine(back) == IndexLine(v[0]));
+        // 区切りの文字が名前に入っていても壊れない
+        YokaiInfo odd = v[0];
+        odd.name = "a\tb\nc"; odd.fusion = {"x\x1Fy", "z"}; odd.evolveFrom.clear();
+        CHECK(ParseIndexLine(IndexLine(odd).substr(0, IndexLine(odd).size() - 1), back) && back.name == "a b c" && back.fusion.size() == 2 && back.evolveFrom.empty());
+        // 壊れた・違うファイルは読まない
+        Bytes bad = gen;
+        bad[0] = 'X';
+        { MemSource b2(bad); IndexReader r2(b2); CHECK(!r2.Open(key)); }
+        bad = gen;
+        bad.resize(gen.size() - 7);   // 最後の行が途中で切れている
+        { MemSource b2(bad); IndexReader r2(b2); size_t c = 0; CHECK(r2.Open(key)); CHECK(!r2.ForEach([&](const YokaiInfo &, uint64_t) { c++; return true; })); }
+        std::printf("OK 検索用ファイル（%zu 体、%zu バイト）\n", n1, gen.size());
     }
 
     // 差分: 「全部 ON で作る」→「設定を変えて差分で作り直す」と、「最初からその設定で作る」が同じ中身になる

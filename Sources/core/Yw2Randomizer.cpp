@@ -331,9 +331,11 @@ bool FileStore::WriteRange(const std::string &path, size_t offset, const void *d
 // 妖怪の表
 // ---------------------------------------------------------------------------
 bool Yw2Randomizer::LoadYokais(std::string &error) {
-    Bytes *param = _files->Get(kCharaParam);
-    Bytes *base = _files->Get(kCharaBase);
-    if (!param || !base) { error = "chara_param / chara_base が見つかりません"; return false; }
+    // 無い時と、メモリが足りなくて読めない時を分けて伝える
+    Bytes *param = _files->Need(kCharaParam, "chara_param", error);
+    if (!param) return false;
+    Bytes *base = _files->Need(kCharaBase, "chara_base", error);
+    if (!base) return false;
     Table pt, bt, et;
     if (!pt.Find(*param, kParamMagic, kParamSize) || !bt.Find(*base, kBaseMagic, kBaseSize) || !et.Find(*param, kEvoMagic, kEvoSize)) {
         error = "妖怪の表の形式が想定と違います（真打 JP の fa ですか？）";

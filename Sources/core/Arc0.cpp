@@ -105,9 +105,15 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     Bytes raw;
     if (nameSize < 4 || !Room(size_t(nameSize))) { error = "名前表: メモリが足りません"; return false; }
     if (!ReadBlock(src, _nameOff, nameSize, raw)) { error = "名前表を読めません"; return false; }
+    _nameTableSize = Level5Size(raw.data());
+    _nameMethod = raw[0] & 7;
     error.clear();
-    if (Room(RingNeed) && ScanNames(raw, keepNamesIn, error)) return true;
+    _nameMode = 0;
+    bool ordered = true;
+    const bool room = Room(RingNeed);
+    if (room && ScanNames(raw, keepNamesIn, ordered, error)) return true;
     if (!error.empty()) return false;
+    _nameMode = !room ? 3 : ordered ? 2 : 1;
     // 名前の並びが想定と違う、または CRC が合わない fa: 全部展開する（CRC が合わない時は名前を全部残す）
     Bytes().swap(raw);
     Bytes names;
@@ -202,7 +208,7 @@ uint64_t AbsOff(int32_t start, uint32_t add) { return start < 0 ? UINT64_MAX : u
 
 // 名前表を展開しながら読む（全体を持たない）。名前の並びが想定（フォルダごとにまとまっている）と違う、
 // または CRC が合わない時は false（error は空）。展開できない時は false で error に理由
-bool Arc0::ScanNames(const Bytes &raw, const std::vector<std::string> &keepNamesIn, std::string &error) {
+bool Arc0::ScanNames(const Bytes &raw, const std::vector<std::string> &keepNamesIn, bool &ordered, std::string &error) {
     const int dirCount = int(_dirs.size());
     const size_t fileCount = FileCount();
     const uint64_t tableSize = Level5Size(raw.data());
@@ -291,7 +297,6 @@ bool Arc0::ScanNames(const Bytes &raw, const std::vector<std::string> &keepNames
             store(*k, f.nameOffsetInFolder, n, terminated);
         }
     };
-    bool ordered = true;
     if (!ScanStrings(raw, next, done, ordered)) { error = "名前表を展開できません"; return false; }
     if (!ordered || !_crcOk) return false;
     SortDirs();

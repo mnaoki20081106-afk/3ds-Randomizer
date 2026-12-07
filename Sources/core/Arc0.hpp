@@ -70,6 +70,11 @@ public:
     Source *Src() const { return _src; }
     // 名前の CRC で探せる fa か（読み込み時に全ファイルで確かめた結果）
     bool CrcLookup() const { return _crcOk; }
+    // 名前表の読み方（調べる用）: 0 少しずつ展開した / 1 並びが想定と違うので全部展開した / 2 CRC が合わないので全部展開した / 3 メモリが無く全部展開した
+    int NameMode() const { return _nameMode; }
+    size_t DirCount() const { return _dirs.size(); }
+    uint32_t NameTableSize() const { return _nameTableSize; }
+    int NameTableMethod() const { return _nameMethod; }
 
     // 書き出し。content(i) で各ファイルの中身を決める。progress(done, total) は進み具合（バイト）
     bool Write(Sink &out, const std::function<Arc0Content(int)> &content,
@@ -79,7 +84,7 @@ private:
     int FindDir(const std::string &dir) const;
     int FindInDir(int dir, uint32_t crc, const char *name) const;
     const char *NameIn(int dir, uint32_t nameOffsetInFolder) const;   // 残していなければ nullptr
-    bool ScanNames(const Bytes &raw, const std::vector<std::string> &keepNamesIn, std::string &error);
+    bool ScanNames(const Bytes &raw, const std::vector<std::string> &keepNamesIn, bool &ordered, std::string &error);
     void SortDirs();
 
     Source *_src = nullptr;
@@ -94,6 +99,8 @@ private:
     std::vector<uint16_t> _dirSorted;   // 名前順のフォルダ番号（二分探索用）
     std::vector<uint16_t> _fileDir;     // ファイルごとのフォルダ番号
     bool _crcOk = false;
+    int _nameMode = 0, _nameMethod = 0;
+    uint32_t _nameTableSize = 0;
     Bytes _names;                       // 名前を全部残す時だけ（CRC が合わない fa）
     std::vector<std::pair<int, Bytes>> _keptNames;   // 名前を残したフォルダ: (フォルダ番号, そのフォルダの名前の部分)
 };

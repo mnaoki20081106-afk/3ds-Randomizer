@@ -248,6 +248,90 @@ u64 SdFreeBytes() {
     return u64(res.freeClusters) * res.clusterSize;
 }
 
+// ---------------------------------------------------------------------------
+// 検索用ファイル（search_index.txt）: 生成の時に書く。無い・今の結果と合わない時は、検索の時に fa から作る
+// ---------------------------------------------------------------------------
+constexpr const char *kIndexFile = "search_index.txt";
+std::string IndexPath() { return std::string(kPluginDir) + "/" + kIndexFile; }
+std::string SeedFromLog();
+Result RenameSd(const std::string &from, const std::string &to);
+// 今のランダム化の結果の fa（次の起動で入れ替える fa があれば、そちら）
+std::string CurrentFaPath() {
+    const std::string path = std::string(kBaseDir) + "/" + kFaName, tmp = path + ".tmp";
+    return (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
+}
+// SD のファイルの CRC32（無ければ false）
+bool SdCrc(const std::string &path, u32 &crc, u64 &size) {
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ, 0))) return false;
+    static u8 buf[4096];
+    FSFILE_GetSize(h, &size);
+    u32 c = 0xFFFFFFFFu;
+    bool ok = true;
+    for (u64 pos = 0; ok && pos < size;) {
+        const u32 n = u32(size - pos < sizeof buf ? size - pos : sizeof buf);
+        u32 got = 0;
+        ok = R_SUCCEEDED(FSFILE_Read(h, &got, pos, buf, n)) && got == n;
+        for (u32 i = 0; ok && i < n; i++) {
+            c ^= buf[i];
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        }
+        pos += n;
+    }
+    FSFILE_Close(h);
+    crc = ~c;
+    return ok;
+}
+// どのランダム化の結果か: シード・ランダム化の内容（random_log.txt）の CRC と大きさ・fa の大きさ。
+// 保存したランダム化に戻すと random_log.txt も戻るので、検索用ファイルも一緒に戻せば合う
+std::string IndexKey() {
+    u32 crc = 0;
+    u64 size = 0;
+    const std::string log = std::string(kPluginDir) + "/" + kLogFile;
+    const std::string logPart = SdCrc(log, crc, size) ? Utils::Format("log=%08lX:%llu", (unsigned long)crc, (unsigned long long)size) : "log=none";
+    const std::string seed = SeedFromLog();
+    return "seed=" + (seed.empty() ? std::string("?") : seed) + " " + logPart + Utils::Format(" fa=%lld", (long long)SdFileSize(CurrentFaPath()));
+}
+// 検索用ファイルの 1 行目の鍵（無い・形が違う・途中で壊れていれば空）
+std::string IndexFileKey() {
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, IndexPath().c_str()), FS_OPEN_READ, 0))) return "";
+    std::string key;
+    {
+        SdRwFile f(h);
+        rnd::IndexReader r(f);
+        size_t n = 0;
+        if (!r.Open(key) || !r.ForEach([&](const rnd::YokaiInfo &, uint64_t) { n++; return true; }) || n == 0) key.clear();
+    }
+    FSFILE_Close(h);
+    return key;
+}
+// 検索用ファイルを書く（.tmp に書いてから入れ替える）。write が中身を書く
+bool WriteIndexFile(const std::function<bool(rnd::Sink &, std::string &)> &write, std::string &error) {
+    const std::string path = IndexPath(), tmp = path + ".tmp";
+    SdDelete(tmp);
+    Handle h;
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+        error = "検索用ファイルを作れません";
+        return false;
+    }
+    static u8 buf[4096];
+    bool ok;
+    {
+        SdSink sink(h, buf, sizeof buf);
+        ok = write(sink, error) && sink.Flush();
+        if (!ok && error.empty()) error = "検索用ファイルを書けません（SD の空きを確認してください）";
+    }
+    FSFILE_Close(h);
+    if (ok) {
+        SdDelete(path);
+        ok = R_SUCCEEDED(RenameSd(tmp, path));
+        if (!ok) error = "検索用ファイルの名前を変えられません";
+    }
+    if (!ok) SdDelete(tmp);
+    return ok;
+}
+
 // RomFS（レベル3）のルートから yw2_a.fa を探す（RomFS 読み込みテストと同じ）
 bool FindFa(Handle fh, u64 &faOff, u64 &faSize) {
     struct Lv3Header {
@@ -655,6 +739,16 @@ bool DoGenerate(std::string &error, std::string &report) {
             FSFILE_Close(h);
         }
     }
+    // 検索用ファイル: ランダム化した表がまだメモリにあるので、fa を読み直さずに書ける
+    {
+        std::string e;
+        size_t count = 0;
+        const std::string key = IndexKey();
+        if (!WriteIndexFile([&](rnd::Sink &out, std::string &) { return rnd::WriteIndex(r, key, out, count); }, e)) {
+            SdDelete(IndexPath());   // 古いものは残さない（検索の時に fa から作り直す）
+            Trace("  検索用ファイル: " + e);
+        }
+    }
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
              (hasUpdate ? std::string("（更新データの中身入り）\n") : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
              (pending ? "ゲームが今の fa を使っているので、次の起動時に入れ替えます\n" : "") +
@@ -880,6 +974,7 @@ constexpr u32 kNameMax = 24;   // 保存の名前の長さ（文字数。日本�
 const std::string kSaveDir = std::string(kPluginDir) + "/saves";
 std::string SlotPath(int i) { return kSaveDir + Utils::Format("/slot%d.sav", i + 1); }
 std::string SlotLogPath(int i) { return kSaveDir + Utils::Format("/slot%d_log.txt", i + 1); }
+std::string SlotIndexPath(int i) { return kSaveDir + Utils::Format("/slot%d_index.txt", i + 1); }
 std::string LogPath() { return std::string(kPluginDir) + "/" + kLogFile; }
 
 // ゲームの元の fa（RomFS と更新データ）
@@ -1074,6 +1169,7 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     SdDelete(out);
     if (R_FAILED(RenameSd(outTmp, out))) { error = "保存ファイルの名前を変えられません"; return false; }
     if (!SdCopy(LogPath(), SlotLogPath(slot))) SdDelete(SlotLogPath(slot));
+    if (!SdCopy(IndexPath(), SlotIndexPath(slot))) SdDelete(SlotIndexPath(slot));   // 検索用ファイルも一緒に
     prog.Finish();
     return true;
 }
@@ -1133,6 +1229,7 @@ bool DoRestoreSlot(int slot, std::string &error) {
     if (!ok) return false;
     // ランダム化の内容も戻す
     if (!SdCopy(SlotLogPath(slot), LogPath())) SdDelete(LogPath());
+    if (!SdCopy(SlotIndexPath(slot), IndexPath())) SdDelete(IndexPath());   // 無ければ検索の時に fa から作る
     prog.Finish();
     return true;
 }
@@ -1250,6 +1347,7 @@ void ManageSlotEntry() {
             if (!(MessageBox("保存したランダム化の管理", title + " を消します。\nよろしいですか？", DialogType::DialogYesNo))()) continue;
             SdDelete(SlotPath(slot));
             SdDelete(SlotLogPath(slot));
+            SdDelete(SlotIndexPath(slot));
             MessageBox("保存したランダム化の管理", title + " を消しました")();
         }
     }
@@ -1259,12 +1357,9 @@ void ManageSlotEntry() {
 // ランダム化の結果を検索（ネタバレ）
 // ---------------------------------------------------------------------------
 namespace {
-bool LoadSearchData(std::vector<rnd::YokaiInfo> &out, std::string &error) {
-    SlotSession session;
-    if (!session.ok) { error = "SD を開けません"; return false; }
-    const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp";
-    // 次の起動で入れ替える fa があれば、そちらが今の結果
-    const std::string target = (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
+// fa から検索用ファイルを作る（初めて検索する時・ほかのランダマイザーの fa・前の版で作った fa）
+bool BuildIndexFromFa(const std::string &key, size_t &count, std::string &error) {
+    const std::string target = CurrentFaPath();
     if (SdFileSize(target) <= 0) { error = "生成した fa がありません（先に生成してください）"; return false; }
     Handle h;
     if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "SD の fa を開けません"; return false; }
@@ -1273,8 +1368,27 @@ bool LoadSearchData(std::vector<rnd::YokaiInfo> &out, std::string &error) {
     rnd::Arc0 arc;
     if (!arc.Open(src, error)) { error = "SD の fa: " + error; return false; }
     rnd::FileStore store(arc, nullptr);   // SD の fa は更新データの中身入り
-    return rnd::LoadYokaiInfo(store, out, error);
+    return WriteIndexFile([&](rnd::Sink &out, std::string &e) { return rnd::BuildIndex(store, key, out, count, e); }, error);
 }
+
+// 検索用ファイルを開いて 1 体ずつ読む
+struct IndexFile {
+    Handle h = 0;
+    std::unique_ptr<SdRwFile> file;
+    std::unique_ptr<rnd::IndexReader> reader;
+    bool Open() {
+        if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, IndexPath().c_str()), FS_OPEN_READ, 0))) { h = 0; return false; }
+        file.reset(new SdRwFile(h));
+        reader.reset(new rnd::IndexReader(*file));
+        std::string key;
+        return reader->Open(key);
+    }
+    ~IndexFile() {
+        reader.reset();
+        file.reset();
+        if (h) FSFILE_Close(h);
+    }
+};
 
 template <class T> int Pick(const std::string &title, const std::vector<std::string> &labels, const std::vector<T> &values, T &value) {
     Keyboard kb(title, labels);
@@ -1283,19 +1397,28 @@ template <class T> int Pick(const std::string &title, const std::vector<std::str
     return i;
 }
 
-void ShowResults(const std::vector<rnd::YokaiInfo> &all, const rnd::Query &q) {
-    std::vector<const rnd::YokaiInfo *> hits;
-    for (const rnd::YokaiInfo &y : all) if (rnd::Matches(y, q)) hits.push_back(&y);
-    if (hits.empty()) { MessageBox("検索", "当てはまる妖怪はいません\n" + rnd::Describe(q))(); return; }
+void ShowResults(rnd::IndexReader &ir, const rnd::Query &q) {
+    // 当てはまる行の位置と一覧の文字だけを持つ（詳しい中身は選んだ時に読み直す）
+    std::vector<uint64_t> hits;
     std::vector<std::string> labels;
-    for (const rnd::YokaiInfo *y : hits) labels.push_back(rnd::Summary(*y));
+    std::vector<std::string> names;
+    if (!ir.ForEach([&](const rnd::YokaiInfo &y, uint64_t at) {
+            if (rnd::Matches(y, q)) { hits.push_back(at); labels.push_back(rnd::Summary(y)); names.push_back(y.name); }
+            return true;
+        })) {
+        MessageBox("検索", "検索用ファイルを読めませんでした。もう一度検索を開くと確かめ直します")();
+        return;
+    }
+    if (hits.empty()) { MessageBox("検索", "当てはまる妖怪はいません\n" + rnd::Describe(q))(); return; }
     int sel = 0;
     for (;;) {
         Keyboard kb(Utils::Format("検索の結果: %u 体\n", (unsigned)hits.size()) + rnd::Describe(q), labels);
         kb.ChangeSelectedEntry(sel);
         sel = kb.Open();
         if (sel < 0) return;
-        MessageBox(hits[sel]->name, rnd::Detail(*hits[sel]))();
+        rnd::YokaiInfo y;
+        if (ir.ReadAt(hits[sel], y)) MessageBox(y.name, rnd::Detail(y))();
+        else MessageBox(names[sel], "読めませんでした")();
     }
 }
 } // namespace
@@ -1309,15 +1432,34 @@ void SearchEntry() {
                          "それでも見ますか？", DialogType::DialogYesNo))()) return;
         agreed = true;
     }
-    std::vector<rnd::YokaiInfo> all;
-    std::string error;
-    if (!LoadSearchData(all, error)) { MessageBox("検索できません", error)(); return; }
+    SlotSession session;   // SD を開き、メモリの確かめ方を決める（検索の間ずっと）
+    if (!session.ok) { MessageBox("検索できません", "SD を開けません")(); return; }
+    // 検索用ファイルが無い・今の結果と合わない時は、fa から作る（初回だけ）
+    const std::string key = IndexKey();
+    if (IndexFileKey() != key) {
+        if (SdFileSize(CurrentFaPath()) <= 0) { MessageBox("検索できません", "生成した fa がありません（先に生成してください）")(); return; }
+        const bool had = SdFileSize(IndexPath()) >= 0;
+        if (!(MessageBox("検索の準備",
+                         std::string(had ? "検索用ファイルが今のランダム化と合わないので、作り直します。\n"
+                                         : "検索用ファイルがまだ無いので、今の fa から作ります（初回だけ）。\n") +
+                             "少し時間がかかります。次からはすぐに検索できます。\n"
+                             "作ったファイル: " + IndexPath(),
+                         DialogType::DialogOkCancel))()) return;
+        std::string error;
+        size_t count = 0;
+        if (!BuildIndexFromFa(key, count, error)) { MessageBox("検索できません", error)(); return; }
+    }
+    IndexFile idx;
+    if (!idx.Open()) { MessageBox("検索できません", "検索用ファイルを開けません")(); return; }
+    rnd::IndexReader &ir = *idx.reader;
+    size_t total = 0;
+    ir.ForEach([&](const rnd::YokaiInfo &, uint64_t) { total++; return true; });
 
     rnd::Query q;
     int sel = 0;
     for (;;) {
         size_t hits = 0;
-        for (const rnd::YokaiInfo &y : all) if (rnd::Matches(y, q)) hits++;
+        ir.ForEach([&](const rnd::YokaiInfo &y, uint64_t) { if (rnd::Matches(y, q)) hits++; return true; });
         auto any = [](int v, const std::string &s) { return v < 0 ? std::string("どれでも") : s; };
         std::vector<std::string> items = {
             Utils::Format("結果を見る（%u 体）", (unsigned)hits),
@@ -1329,12 +1471,12 @@ void SearchEntry() {
             std::string("文字を探す所: ") + rnd::FieldName(q.field),
             "条件を全部消す",
         };
-        Keyboard kb(Utils::Format("ランダム化の結果を検索（全部で %u 体）\n", (unsigned)all.size()) + rnd::Describe(q), items);
+        Keyboard kb(Utils::Format("ランダム化の結果を検索（全部で %u 体）\n", (unsigned)total) + rnd::Describe(q), items);
         kb.ChangeSelectedEntry(sel);
         sel = kb.Open();
         if (sel < 0) return;
         switch (sel) {
-        case 0: ShowResults(all, q); break;
+        case 0: ShowResults(ir, q); break;
         case 1: {
             std::vector<std::string> l = {"どれでも"};
             std::vector<int> v = {-1};
@@ -1410,6 +1552,49 @@ bool RemoveGenerated() {
     }
     Reboot::AskAndReboot("消しました。元のゲームに戻すには起動し直します。");
     return true;
+}
+
+// テスト: fa の表を調べる（保存・検索で「fa にありません」が出る時の原因を見る。SD には何も書かない）
+void FaTablesEntry(MenuEntry *) {
+    std::string text;
+    {
+        SlotSession session;
+        if (!session.ok) { MessageBox("SD を開けません")(); return; }
+        auto describe = [&](const char *what, rnd::Arc0 &a) {
+            static const char *const kMode[] = {"少しずつ展開", "全部展開（並びが想定外）", "全部展開（CRC 不一致）", "全部展開（メモリ不足）"};
+            text += Utils::Format("[%s] ファイル %u / フォルダ %u\n名前表: 方式 %d・%u KB・%s・CRC %s\n", what, unsigned(a.FileCount()),
+                                  unsigned(a.DirCount()), a.NameTableMethod(), unsigned(a.NameTableSize() >> 10),
+                                  kMode[a.NameMode() & 3], a.CrcLookup() ? "一致" : "不一致");
+            int common = 0;
+            for (const std::string &d : a.Folders()) if (d.find("map/common") != std::string::npos) common++;
+            text += Utils::Format("chara_param %s / chara_base %s / common.pck %s / map/common フォルダ %d\n",
+                                  a.Find("data/res/character/chara_param_0.03a.cfg.bin") >= 0 ? "○" : "×",
+                                  a.Find("data/res/character/chara_base_0.04c.cfg.bin") >= 0 ? "○" : "×",
+                                  a.Find("data/res/map/common/common.pck") >= 0 ? "○" : "×", common);
+        };
+        std::string error;
+        const u32 free0 = u32(ui::FreeHeapBytes() >> 10);
+        {
+            OriginalFa orig;
+            if (orig.Open(error)) {
+                describe("元の fa（本体）", orig.base);
+                if (orig.hasUpdate) describe("元の fa（更新データ）", orig.update);
+            } else text += "元の fa: " + error + "\n";
+            text += Utils::Format("空きメモリ %u KB → 開いた後 %u KB\n", free0, unsigned(ui::FreeHeapBytes() >> 10));
+        }
+        const std::string sd = CurrentFaPath();
+        Handle h;
+        if (SdFileSize(sd) > 0 && R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, sd.c_str()), FS_OPEN_READ, 0))) {
+            {
+                SdRwFile f(h);
+                rnd::Arc0 a;
+                if (a.Open(f, error)) describe("SD の fa", a);
+                else text += "SD の fa: " + error + "\n";
+            }
+            FSFILE_Close(h);
+        } else text += "SD の fa: ありません\n";
+    }
+    MessageBox("fa の表を調べる", text)();
 }
 
 void GenerateEntry(MenuEntry *) { Generate(); }
