@@ -41,6 +41,14 @@ const char *BaseDir() { static const std::string s = Utils::Format("/luma/titles
 const char *UpdateDir() { static const std::string s = Utils::Format("/luma/titles/%016llX/romfs", (unsigned long long)Game::UpdateTitle()); return s.c_str(); }
 const char *FaName() { return Game::Current().faName; }
 bool IsYw1() { return Game::Current().id == Game::Id::YW1; }
+rnd::GameKind GameKindNow() { return IsYw1() ? rnd::GameKind::YW1 : rnd::GameKind::YW2; }
+// fa を開く時に名前を残すフォルダ（初代は表の名前に版の番号が付くので、表のフォルダの名前を残す）
+std::vector<std::string> KeepNames() { return IsYw1() ? rnd::Yw1Randomizer::KeepNames() : std::vector<std::string>{"data/res/shop/"}; }
+// ランダム化が書き換えるファイルに印を付ける（保存・復元で使う一覧）
+void MarkTouched(rnd::FileStore &store) {
+    if (IsYw1()) rnd::Yw1Randomizer::MarkTouched(store);
+    else store.MarkTouched();
+}
 constexpr const char *kReadySuffix = ".ready";
 constexpr const char *kFixSuffix = ".fixattr";   // 属性ダメージの修正を次の起動時にやる印（一時的）   // .tmp を次の起動時に入れ替える印
 
@@ -662,7 +670,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     prog.Step("fa の表を読み込み中");
     rnd::Arc0 base, update;
     // 初代は表の名前に版の番号が付いていて名前で探すので、そのフォルダの名前を残す
-    const std::vector<std::string> keep = IsYw1() ? rnd::Yw1Randomizer::KeepNames() : std::vector<std::string>{"data/res/shop/"};
+    const std::vector<std::string> keep = KeepNames();
     if (!base.Open(baseSrc, error, keep)) { error = "本体の fa: " + error; return false; }
     Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
     if (hasUpdate && !update.Open(updSrc, error, keep)) { error = "更新データの fa: " + error; return false; }
@@ -760,14 +768,14 @@ bool DoGenerate(std::string &error, std::string &report) {
     // ランダム化の内容: 1 行ずつ書く（まとめた文字列を作らない）。表などはここで先に捨てる
     store.DropCache();
     // 名前は日本語で（元の fa の文字の表から。ランダム化では変えないファイル）。読めなければ英語のまま
-    // （初代はまだ: 英語の名前と番号）
     rnd::JpNames names;
     bool jpNames = false;
-    if (r2) {
+    {
         std::string e;
-        jpNames = names.Load(store, *r2, e);
+        jpNames = names.Load(store, r1 ? r1->View() : r2->View(), e);
         if (!jpNames) Trace("  日本語の名前を読めなかった物は英語にしました: " + e);
-        r2->SetNames(&names);
+        if (r1) r1->SetNames(&names);
+        else r2->SetNames(&names);
     }
     // fa と同じく libctru の SD 操作で書く（CTRPF の File とは混ぜない）
     {
@@ -795,14 +803,13 @@ bool DoGenerate(std::string &error, std::string &report) {
         }
     }
     // 検索用ファイル: ランダム化した表がまだメモリにあるので、fa を読み直さずに書ける
-    if (r1) SdDelete(IndexPath());   // 初代の検索はまだ（前のものは残さない）
-    else {
-        rnd::Yw2Randomizer &r = *r2;
+    {
+        const rnd::GameView view = r1 ? r1->View() : r2->View();
         std::string e;
         size_t count = 0;
         // 日本語の名前が読めなかった時は鍵を変えておく（次の検索で作り直す）
         const std::string key = IndexKey() + (jpNames ? "" : " names=en");
-        if (!WriteIndexFile([&](rnd::Sink &out, std::string &) { return rnd::WriteIndex(r, key, out, count); }, e)) {
+        if (!WriteIndexFile([&](rnd::Sink &out, std::string &) { return rnd::WriteIndex(view, key, out, count); }, e)) {
             SdDelete(IndexPath());   // 古いものは残さない（検索の時に fa から作り直す）
             Trace("  検索用ファイル: " + e);
         }
@@ -1064,7 +1071,7 @@ struct OriginalFa {
         if (baseH) FSFILE_Close(baseH);
         if (updH) FSFILE_Close(updH);
     }
-    bool Open(std::string &error, const std::vector<std::string> &keep = {"data/res/shop/"}) {
+    bool Open(std::string &error, const std::vector<std::string> &keep = KeepNames()) {
         u64 bo = 0, bs = 0, uo = 0, us = 0;
         if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, bo, bs)) { error = std::string("ゲームの RomFS から ") + FaName() + " を読めません" + RootFaList(baseH); return false; }
         hasUpdate = R_SUCCEEDED(OpenUpdateRomfs(updH)) && FindFa(updH, uo, us);
@@ -1206,7 +1213,7 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     OriginalFa orig;
     if (!orig.Open(error)) return false;
     rnd::FileStore store(orig.base, orig.hasUpdate ? &orig.update : nullptr);
-    store.MarkTouched();
+    MarkTouched(store);
 
     Handle h;
     if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "SD の fa を開けません"; return false; }
@@ -1272,7 +1279,7 @@ bool DoRestoreSlot(int slot, std::string &error) {
         return false;
     }
     rnd::FileStore store(orig.base, orig.hasUpdate ? &orig.update : nullptr);
-    store.MarkTouched();
+    MarkTouched(store);
 
     // 生成の差分と同じ: 作業中は .tmp の名前にして、最後に戻す（ゲームが使っていれば次の起動で入れ替える）
     const std::string path = Join(BaseDir(), FaName()), tmp = path + ".tmp";
@@ -1445,9 +1452,9 @@ bool BuildIndexFromFa(const std::string &key, size_t &count, std::string &error)
     struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{h};
     SdRwFile src(h);
     rnd::Arc0 arc;
-    if (!arc.Open(src, error)) { error = "SD の fa: " + error; return false; }
+    if (!arc.Open(src, error, KeepNames())) { error = "SD の fa: " + error; return false; }
     rnd::FileStore store(arc, nullptr);   // SD の fa は更新データの中身入り
-    return WriteIndexFile([&](rnd::Sink &out, std::string &e) { return rnd::BuildIndex(store, key, out, count, e); }, error);
+    return WriteIndexFile([&](rnd::Sink &out, std::string &e) { return rnd::BuildIndex(store, key, out, count, e, GameKindNow()); }, error);
 }
 
 // 検索用ファイルを開いて 1 体ずつ読む
@@ -1791,6 +1798,16 @@ void FaTablesEntry(MenuEntry *) {
                                   kMode[a.NameMode() & 3], a.CrcLookup() ? "一致" : "不一致");
             int common = 0;
             for (const std::string &d : a.Folders()) if (d.find("map/common") != std::string::npos) common++;
+            if (IsYw1()) {
+                // 初代: 表は名前の頭で一番新しい版を使う
+                rnd::FileStore fs(a, nullptr);
+                for (const char *t : {"chara_param", "chara_base"}) {
+                    const std::string n = rnd::Yw1Randomizer::Latest(fs, "data/res/character/", t);
+                    text += std::string(t) + ": " + (n.empty() ? "×" : n) + "\n";
+                }
+                text += Utils::Format("map のフォルダ %d\n", int(fs.SubFolders("data/res/map/").size()));
+                return;
+            }
             text += Utils::Format("chara_param %s / chara_base %s / common.pck %s / map/common フォルダ %d\n",
                                   a.Find("data/res/character/chara_param_0.03a.cfg.bin") >= 0 ? "○" : "×",
                                   a.Find("data/res/character/chara_base_0.04c.cfg.bin") >= 0 ? "○" : "×",
@@ -1812,7 +1829,7 @@ void FaTablesEntry(MenuEntry *) {
             {
                 SdRwFile f(h);
                 rnd::Arc0 a;
-                if (a.Open(f, error)) describe("SD の fa", a);
+                if (a.Open(f, error, KeepNames())) describe("SD の fa", a);
                 else text += "SD の fa: " + error + "\n";
             }
             FSFILE_Close(h);

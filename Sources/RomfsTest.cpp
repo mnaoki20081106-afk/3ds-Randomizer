@@ -3,6 +3,7 @@
 // RomFS（レベル3）のファイル表から yw2_a.fa を探して、大きさ・先頭・読み込み速度を調べる。
 // 結果は画面に出す（SD には書かない）。
 #include "RomfsTest.hpp"
+#include "Game.hpp"
 #include <3ds.h>
 #include <cstring>
 #include <string>
@@ -12,9 +13,9 @@ namespace RomfsTest {
 using namespace CTRPluginFramework;
 
 namespace {
-constexpr const char *kTargetName = "yw2_a.fa";
-constexpr const char *kLayeredFsPath = "/luma/titles/0004000000155100/romfs/yw2_a.fa";
-constexpr const char *kLayeredFsUpdatePath = "/luma/titles/0004000E00155100/romfs/yw2_a.fa";
+// ゲームごと（Game.cpp の fa の名前とタイトル ID）
+std::string TargetName() { return Game::Current().faName; }
+std::string LayeredFsPath(u64 title) { return Utils::Format("/luma/titles/%016llX/romfs/", (unsigned long long)title) + TargetName(); }
 constexpr u32 kSpeedBytes = 8 * 1024 * 1024;   // 速度を測る量
 constexpr u32 kChunk = 256 * 1024;
 
@@ -103,7 +104,7 @@ bool FindFa(Handle fh, std::string &log, u64 &faOff, u64 &faSize) {
         r.Read(lv3 + h.fileMetaOff + off + 0x20, entry + 0x20, nameLen);
         std::string name = Utf16Name(entry + 0x20, nameLen);
         Log(log, Utils::Format("   - %s (%llu バイト)", name.c_str(), dataSize));
-        if (name == kTargetName) {
+        if (name == TargetName()) {
             found = true;
             faOff = lv3 + h.fileDataOff + dataOff;
             faSize = dataSize;
@@ -111,7 +112,7 @@ bool FindFa(Handle fh, std::string &log, u64 &faOff, u64 &faSize) {
         off = sibling;
     }
     if (!found) {
-        Log(log, std::string("   ") + kTargetName + " が無い");
+        Log(log, "   " + TargetName() + " が無い");
         return false;
     }
     u8 faHead[4] = {};
@@ -204,13 +205,13 @@ void Test(std::string &log) {
     }
 
     // 4. タイトル ID で開く（以前の方法。ゲームからは開けないことが多い）
-    TryTitle(log, "4. 更新データ (SD・タイトル ID)", 0x0004000E00155100ULL, MEDIATYPE_SD);
+    TryTitle(log, "4. 更新データ (SD・タイトル ID)", Game::UpdateTitle(), MEDIATYPE_SD);
 
     // 5. SD の LayeredFS 用 fa（あれば）
-    for (const char *path : {kLayeredFsPath, kLayeredFsUpdatePath}) {
+    for (const std::string &path : {LayeredFsPath(Game::Current().title), LayeredFsPath(Game::UpdateTitle())}) {
         File sd;
         if (File::Open(sd, path, File::READ) == File::OPResult::SUCCESS) {
-            Log(log, Utils::Format("5. SD の %s: %llu バイト", path, (unsigned long long)sd.GetSize()));
+            Log(log, Utils::Format("5. SD の %s: %llu バイト", path.c_str(), (unsigned long long)sd.GetSize()));
             sd.Close();
         } else {
             Log(log, std::string("5. SD に ") + path + " は無い");

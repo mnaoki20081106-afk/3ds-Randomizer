@@ -18,16 +18,19 @@ struct YokaiInfo {
 };
 
 // fa の表（chara_param・chara_base・combine_config）から、スカウトできる妖怪・固定の妖怪を読む
-bool LoadYokaiInfo(FileStore &store, std::vector<YokaiInfo> &out, std::string &error);
+// game が YW1 なら、fa は Yw1Randomizer::KeepNames で開いておく
+bool LoadYokaiInfo(FileStore &store, std::vector<YokaiInfo> &out, std::string &error, GameKind game = GameKind::YW2);
 // 読み込んだ（またはランダム化した）表から、1 体ずつ渡す
-void ForEachYokaiInfo(const Yw2Randomizer &r, const std::function<void(const YokaiInfo &)> &fn);
+void ForEachYokaiInfo(const GameView &v, const std::function<void(const YokaiInfo &)> &fn);
+inline void ForEachYokaiInfo(const Yw2Randomizer &r, const std::function<void(const YokaiInfo &)> &fn) { ForEachYokaiInfo(r.View(), fn); }
 
 // 検索用ファイル（1 体 1 行）。生成の時に書き、無い・古い時は fa から作る。
 // key は「どのランダム化の結果か」を表す文字列（1 行目に書く）
 std::string IndexLine(const YokaiInfo &y);
 bool ParseIndexLine(const std::string &line, YokaiInfo &y);
-bool WriteIndex(const Yw2Randomizer &r, const std::string &key, Sink &out, size_t &count);
-bool BuildIndex(FileStore &store, const std::string &key, Sink &out, size_t &count, std::string &error);
+bool WriteIndex(const GameView &v, const std::string &key, Sink &out, size_t &count);
+inline bool WriteIndex(const Yw2Randomizer &r, const std::string &key, Sink &out, size_t &count) { return WriteIndex(r.View(), key, out, count); }
+bool BuildIndex(FileStore &store, const std::string &key, Sink &out, size_t &count, std::string &error, GameKind game = GameKind::YW2);
 
 // 検索用ファイルを、全体をメモリに置かずに 1 行ずつ読む（4KB ずつ読む）
 class IndexReader {

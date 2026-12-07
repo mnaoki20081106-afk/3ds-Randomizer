@@ -6,6 +6,8 @@
 //  - ショップは版の違うファイルも全部変える（元は同じ店の一番新しい版だけを何度も変えていた）
 //  - 表の値の数が想定と違う時は、何も変えずに止める（日本版の形の確かめ）
 #include "Yw1Randomizer.hpp"
+#include "JpNames.hpp"
+#include "Search.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -74,7 +76,7 @@ std::string Yw1Randomizer::Latest(const FileStore &files, const std::string &dir
 
 const std::vector<std::string> &Yw1Randomizer::KeepNames() {
     static const std::vector<std::string> k = {"data/res/character/", "data/res/item/", "data/res/shop/", "data/res/legend/",
-                                               "data/res/battle/", "data/res/capsule/", "data/res/map/*"};
+                                               "data/res/battle/", "data/res/capsule/", "data/res/text/", "data/res/map/*"};
     return k;
 }
 
@@ -728,17 +730,12 @@ bool Yw1Randomizer::RunInPlace(FileStore &files, bool restore, const std::functi
 }
 
 // ---------------------------------------------------------------------------
-// ログ（名前は YKWrandomizer の英語名。妖怪の日本語名は後で）
+// ログ（真打と同じ形。名前は日本語、読めなければ英語名か番号）
 // ---------------------------------------------------------------------------
 void Yw1Randomizer::WriteLog(const std::function<void(const char *)> &out) const {
-    auto Id = [](const ykw::IdName *t, size_t n, uint32_t id) {
-        if (const char *s = NameIn(t, n, id)) return std::string(s);
-        char b[16];
-        std::snprintf(b, sizeof b, "0x%08X", unsigned(id));
-        return std::string(b);
-    };
-    auto Yk = [&](uint32_t id) { return Id(nullptr, 0, id); };
-    static char buf[768];
+    auto Yk = [&](uint32_t id) { return YokaiNameFor(_names, GameKind::YW1, id); };
+    auto Nm = [&](NameKind k, uint32_t id) { return NameFor(_names, GameKind::YW1, k, id); };
+    static char buf[768];   // スタックには置かない
     std::snprintf(buf, sizeof buf, "Random seed: %u\n\n", unsigned(_rng.Seed()));
     out(buf);
     for (size_t j = 0; j < _legendNotes.size(); j++) {
@@ -748,18 +745,16 @@ void Yw1Randomizer::WriteLog(const std::function<void(const char *)> &out) const
     }
     for (const std::string &n : _notes) { out(n.c_str()); out("\n"); }
     out("\nYo-kai Information:\n");
-    for (size_t i = 0; i < _yokais.size(); i++) {
-        const Yokai &y = _yokais[i];
-        if (!IsPlayable(y) && !y.isStatic) continue;
-        const char *tribe = y.tribe >= 0 && size_t(y.tribe) < _t.tribesCount ? _t.tribes[y.tribe].name : "?";
+    for (const Yokai &y : _yokais) {
+        if (!y.isScoutable && !y.isStatic) continue;
         std::snprintf(buf, sizeof buf,
                       "- %s: 種族 %s / ランク %c%s%s / HP %d 力 %d 妖 %d 守 %d 速 %d\n"
                       "    こうげき %s / 妖術 %s / とりつき %s / ひっさつ %s / スキル %s / ドロップ %s, %s\n",
-                      Yk(y.paramId).c_str(), tribe, "EDCBAS"[y.rank >= 0 && y.rank < 6 ? y.rank : 0], y.isRare ? " レア" : "",
-                      y.isLegendary ? " レジェンド" : "", y.minStat[0], y.minStat[1], y.minStat[2], y.minStat[3], y.minStat[4],
-                      Id(_t.attacks, _t.attacksCount, y.attack).c_str(), Id(_t.techniques, _t.techniquesCount, y.technique).c_str(),
-                      Id(_t.inspirits, _t.inspiritsCount, y.inspirit).c_str(), Id(_t.soultimates, _t.soultimatesCount, y.soultimate).c_str(),
-                      Id(_t.skills, _t.skillsCount, y.skill).c_str(), Id(nullptr, 0, y.drop[0]).c_str(), Id(nullptr, 0, y.drop[1]).c_str());
+                      Yk(y.paramId).c_str(), TribeName(y.tribe == 9 ? 10 : y.tribe), "EDCBAS"[y.rank >= 0 && y.rank < 6 ? y.rank : 0],
+                      y.isRare ? " レア" : "", y.isLegendary ? " レジェンド" : "", y.minStat[0], y.minStat[1], y.minStat[2], y.minStat[3],
+                      y.minStat[4], Nm(NameKind::Command, y.attack).c_str(), Nm(NameKind::Command, y.technique).c_str(),
+                      Nm(NameKind::Command, y.inspirit).c_str(), Nm(NameKind::Command, y.soultimate).c_str(), Nm(NameKind::Skill, y.skill).c_str(),
+                      Nm(NameKind::Item, y.drop[0]).c_str(), Nm(NameKind::Item, y.drop[1]).c_str());
         out(buf);
     }
     out("\nEvolution Information:\n");
@@ -769,8 +764,9 @@ void Yw1Randomizer::WriteLog(const std::function<void(const char *)> &out) const
     }
     out("\nFusion Information:\n");
     for (const Fusion &f : _fusions) {
-        if (f.evolveToIsItem) continue;
-        std::snprintf(buf, sizeof buf, "- %s + %s -> %s\n", Yk(f.base).c_str(), Yk(f.material).c_str(), Yk(f.evolveTo).c_str());
+        if (f.baseIsItem || f.evolveToIsItem) continue;
+        std::snprintf(buf, sizeof buf, "- %s + %s -> %s\n", Yk(f.base).c_str(),
+                      f.materialIsItem ? Nm(NameKind::Item, f.material).c_str() : Yk(f.material).c_str(), Yk(f.evolveTo).c_str());
         out(buf);
     }
 }

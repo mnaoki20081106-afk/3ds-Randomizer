@@ -4,6 +4,7 @@
 #include <3ds.h>
 #include <cstdlib>
 #include <map>
+#include "Game.hpp"
 #include "SearchScreen.hpp"
 #include "Ui.hpp"
 
@@ -292,7 +293,9 @@ Choices RowChoices(int row) {
     Choices c;
     c.labels.push_back("どれでも");
     c.keys.push_back("");
-    if (row == 0) for (int t = 1; t <= 9; t++) { c.labels.push_back(rnd::TribeName(t)); c.keys.push_back(std::to_string(t)); }
+    // 初代に「かいま」は無い
+    const int lastTribe = Game::Current().id == Game::Id::YW1 ? 8 : 9;
+    if (row == 0) for (int t = 1; t <= lastTribe; t++) { c.labels.push_back(rnd::TribeName(t)); c.keys.push_back(std::to_string(t)); }
     else if (row == 1) for (int k = 0; k < 6; k++) { c.labels.push_back(std::string(1, rnd::RankLetter(k))); c.keys.push_back(std::to_string(k)); }   // E〜S
     else if (row == 2)
         for (rnd::Rarity r : {rnd::Rarity::Normal, rnd::Rarity::Rare, rnd::Rarity::Legend}) {

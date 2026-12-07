@@ -5,6 +5,8 @@
 #include <cstring>
 #include "CfgBin.hpp"
 #include "Sjis.hpp"
+#include "Yw1Randomizer.hpp"
+#include "YkwTables.hpp"
 
 namespace rnd {
 namespace {
@@ -55,7 +57,7 @@ bool ReadLinks(FileStore &store, const char *path, const char *what, const std::
     cfg.ForEach([&](const char *name, const CfgBin::Entry &e) {
         if (e.count < 2 || !fit(name) || e.TypeOf(0) != CfgBin::Int || e.TypeOf(1) != CfgBin::Int) return;
         const uint32_t id = e.U32(0), nameId = e.U32(1);
-        if (nameId == 0 || !Has(wanted, id)) return;
+        if (nameId == 0 || (!wanted.empty() && !Has(wanted, id))) return;
         ids.push_back(id);
         nameIds.push_back(nameId);
     });
@@ -100,8 +102,24 @@ bool JpNames::Resolve(FileStore &store, const char *textPath, std::vector<Link> 
     return true;
 }
 
-bool JpNames::Load(FileStore &store, const Yw2Randomizer &r, std::string &error) {
-    for (auto &v : _e) v.clear();
+namespace {
+template <class T> void AddAllT(std::vector<uint32_t> &v, const T *t, size_t n) {
+    for (size_t i = 0; i < n; i++) v.push_back(t[i].id);
+}
+// 初代: フォルダの中で名前の頭が prefix の一番新しい版。文字の表は _ja の付いたものを先に
+std::string Yw1File(FileStore &store, const char *dir, const char *prefix, const char *exclude = nullptr) {
+    std::string best;
+    for (const std::string &n : store.FilesIn(dir)) {
+        if (n.compare(0, std::strlen(prefix), prefix) != 0 || (exclude && n.find(exclude) != std::string::npos)) continue;
+        const bool ja = n.find("_ja") != std::string::npos, bestJa = best.find("_ja") != std::string::npos;
+        if (best.empty() || (ja && !bestJa) || (ja == bestJa && n > best)) best = n;
+    }
+    return best.empty() ? std::string() : std::string(dir) + best;
+}
+} // namespace
+
+bool JpNames::Load(FileStore &store, const GameView &v, std::string &error) {
+    for (auto &e : _e) e.clear();
     _pool.clear();
     // 名前は実物で 37KB ほど・番号の表が 17KB ほど。先にまとめて取る（足りなければ英語名のまま）
     constexpr size_t kPool = 48 * 1024;
@@ -109,51 +127,80 @@ bool JpNames::Load(FileStore &store, const Yw2Randomizer &r, std::string &error)
     _pool.reserve(kPool);
     std::string errors;
     auto fail = [&](const char *what, const std::string &e) { errors += std::string(errors.empty() ? "" : "\n") + what + ": " + e; };
+    const bool yw1 = v.game == GameKind::YW1;
+    const std::vector<Yokai> &yokais = *v.yokais;
+
+    // ファイルの場所（真打は決まった名前。初代は版の番号が付くので頭で探す）
+    std::string charaText = kCharaText, skillText = kSkillText, abilityText = kAbilityText, itemText = kItemText;
+    std::string command = kCommand, ability = kAbility, itemConfig = kItemConfig;
+    if (yw1) {
+        charaText = Yw1File(store, "data/res/text/", "chara_text");
+        skillText = Yw1File(store, "data/res/text/", "skill_text");
+        abilityText = Yw1File(store, "data/res/text/", "chara_ability_text");
+        itemText = Yw1File(store, "data/res/text/", "item_text");
+        command = Yw1File(store, "data/res/battle/", "battle_command", "config");
+        ability = Yw1File(store, "data/res/character/", "chara_ability");
+        itemConfig = Yw1File(store, "data/res/item/", "item_config");
+    }
+    auto missing = [](const std::string &p) { return p.empty() ? "のファイルが fa にありません" : ""; };
 
     // 妖怪: 名前の番号は chara_base から読んである
     {
         std::vector<Link> links;
-        for (const Yokai &y : r.Yokais()) if (y.nameId) links.push_back({y.nameId, y.paramId});
+        for (const Yokai &y : yokais) if (y.nameId) links.push_back({y.nameId, y.paramId});
         std::string e;
-        if (!Resolve(store, kCharaText, links, NameKind::Yokai, e)) fail("妖怪", e);
+        if (charaText.empty()) fail("妖怪", std::string("名前の文字の表") + missing(charaText));
+        else if (!Resolve(store, charaText.c_str(), links, NameKind::Yokai, e)) fail("妖怪", e);
     }
-    // 技・スキル・アイテム: 元の exe の表の番号と、妖怪が今持っている番号
-    struct Part { NameKind kind; const char *what, *config, *text; bool (*fit)(const char *); };
+    // 技・スキル・アイテム: 英語名の表にある番号と、妖怪が今持っている番号（初代のアイテムは全部）
+    struct Part { NameKind kind; const char *what; const std::string *config, *text; bool (*fit)(const char *); };
     const Part parts[] = {
-        {NameKind::Command, "技", kCommand, kSkillText, IsCommand},
-        {NameKind::Skill, "スキル", kAbility, kAbilityText, IsAbility},
-        {NameKind::Item, "アイテム", kItemConfig, kItemText, IsItem},
+        {NameKind::Command, "技", &command, &skillText, IsCommand},
+        {NameKind::Skill, "スキル", &ability, &abilityText, IsAbility},
+        {NameKind::Item, "アイテム", &itemConfig, &itemText, IsItem},
     };
     for (const Part &p : parts) {
+        if (p.config->empty() || p.text->empty()) { fail(p.what, "表のファイルが fa にありません"); continue; }
         std::vector<uint32_t> wanted;
+        bool all = false;
         switch (p.kind) {
         case NameKind::Command:
-            AddAll(wanted, yw2::kAttacks, yw2::kAttacksCount);
-            AddAll(wanted, yw2::kTechniques, yw2::kTechniquesCount);
-            AddAll(wanted, yw2::kInspirits, yw2::kInspiritsCount);
-            AddAll(wanted, yw2::kSoultimates, yw2::kSoultimatesCount);
-            for (const Yokai &y : r.Yokais()) { wanted.push_back(y.attack); wanted.push_back(y.technique); wanted.push_back(y.inspirit); wanted.push_back(y.soultimate); }
+            if (yw1) {
+                const ykw::GameTables &t = ykw::kYW1;
+                AddAllT(wanted, t.attacks, t.attacksCount);
+                AddAllT(wanted, t.techniques, t.techniquesCount);
+                AddAllT(wanted, t.inspirits, t.inspiritsCount);
+                AddAllT(wanted, t.soultimates, t.soultimatesCount);
+            } else {
+                AddAll(wanted, yw2::kAttacks, yw2::kAttacksCount);
+                AddAll(wanted, yw2::kTechniques, yw2::kTechniquesCount);
+                AddAll(wanted, yw2::kInspirits, yw2::kInspiritsCount);
+                AddAll(wanted, yw2::kSoultimates, yw2::kSoultimatesCount);
+            }
+            for (const Yokai &y : yokais) { wanted.push_back(y.attack); wanted.push_back(y.technique); wanted.push_back(y.inspirit); wanted.push_back(y.soultimate); }
             break;
         case NameKind::Skill:
-            AddAll(wanted, yw2::kSkills, yw2::kSkillsCount);
-            for (const Yokai &y : r.Yokais()) wanted.push_back(y.skill);
+            if (yw1) AddAllT(wanted, ykw::kYW1.skills, ykw::kYW1.skillsCount);
+            else AddAll(wanted, yw2::kSkills, yw2::kSkillsCount);
+            for (const Yokai &y : yokais) wanted.push_back(y.skill);
             break;
         default:
-            AddAll(wanted, yw2::kItems, yw2::kItemsCount);
-            for (const Yokai &y : r.Yokais()) { wanted.push_back(y.drop[0]); wanted.push_back(y.drop[1]); }
-            for (const Fusion &f : r.Fusions()) if (f.materialIsItem) wanted.push_back(f.material);
+            all = yw1;
+            if (!yw1) AddAll(wanted, yw2::kItems, yw2::kItemsCount);
+            for (const Yokai &y : yokais) { wanted.push_back(y.drop[0]); wanted.push_back(y.drop[1]); }
+            if (v.fusions) for (const Fusion &f : *v.fusions) if (f.materialIsItem) wanted.push_back(f.material);
             break;
         }
         SortUnique(wanted);
         std::vector<uint32_t> ids, nameIds;
         std::string e;
-        if (!ReadLinks(store, p.config, p.what, wanted, p.fit, ids, nameIds, e)) { fail(p.what, e); continue; }
+        if (!ReadLinks(store, p.config->c_str(), p.what, all ? std::vector<uint32_t>() : wanted, p.fit, ids, nameIds, e)) { fail(p.what, e); continue; }
         std::vector<uint32_t>().swap(wanted);
         std::vector<Link> links(ids.size());
         for (size_t i = 0; i < ids.size(); i++) links[i] = {nameIds[i], ids[i]};
         std::vector<uint32_t>().swap(ids);
         std::vector<uint32_t>().swap(nameIds);
-        if (!Resolve(store, p.text, links, p.kind, e)) fail(p.what, e);
+        if (!Resolve(store, p.text->c_str(), links, p.kind, e)) fail(p.what, e);
     }
     _pool.shrink_to_fit();
     error = errors;
@@ -184,6 +231,56 @@ std::string YokaiDisplayName(const JpNames *names, uint32_t paramId) {
     if (const char *s = Find(yw2::kYokaiScoutable, yw2::kYokaiScoutableCount, paramId)) return s;
     if (const char *s = Find(yw2::kYokaiStatic, yw2::kYokaiStaticCount, paramId)) return s;
     if (const char *s = Find(yw2::kYokaiBoss, yw2::kYokaiBossCount, paramId)) return s;
+    return Hex(paramId);
+}
+namespace {
+const char *Yw1English(NameKind k, uint32_t id) {
+    const ykw::GameTables &t = ykw::kYW1;
+    auto in = [&](const ykw::IdName *a, size_t n) -> const char * {
+        for (size_t i = 0; i < n; i++) if (a[i].id == id) return a[i].name;
+        return nullptr;
+    };
+    switch (k) {
+    case NameKind::Command: {
+        const char *s = in(t.attacks, t.attacksCount);
+        if (!s) s = in(t.techniques, t.techniquesCount);
+        if (!s) s = in(t.inspirits, t.inspiritsCount);
+        if (!s) s = in(t.soultimates, t.soultimatesCount);
+        return s;
+    }
+    case NameKind::Skill: return in(t.skills, t.skillsCount);
+    case NameKind::Yokai: return in(t.statics, t.staticsCount);
+    default: return nullptr;
+    }
+}
+const char *Yw2English(NameKind k, uint32_t id) {
+    switch (k) {
+    case NameKind::Command: {
+        const char *s = Find(yw2::kAttacks, yw2::kAttacksCount, id);
+        if (!s) s = Find(yw2::kTechniques, yw2::kTechniquesCount, id);
+        if (!s) s = Find(yw2::kInspirits, yw2::kInspiritsCount, id);
+        if (!s) s = Find(yw2::kSoultimates, yw2::kSoultimatesCount, id);
+        return s;
+    }
+    case NameKind::Skill: return Find(yw2::kSkills, yw2::kSkillsCount, id);
+    case NameKind::Item: return Find(yw2::kItems, yw2::kItemsCount, id);
+    default: return nullptr;
+    }
+}
+} // namespace
+
+std::string NameFor(const JpNames *names, GameKind game, NameKind k, uint32_t id) {
+    if (id == 0) return "なし";
+    if (k == NameKind::Yokai) return YokaiNameFor(names, game, id);
+    if (names) if (const char *s = names->Find(k, id)) return s;
+    if (const char *s = game == GameKind::YW1 ? Yw1English(k, id) : Yw2English(k, id)) return s;
+    return Hex(id);
+}
+
+std::string YokaiNameFor(const JpNames *names, GameKind game, uint32_t paramId) {
+    if (game == GameKind::YW2) return YokaiDisplayName(names, paramId);
+    if (names) if (const char *s = names->Find(NameKind::Yokai, paramId)) return s;
+    if (const char *s = Yw1English(NameKind::Yokai, paramId)) return s;
     return Hex(paramId);
 }
 } // namespace rnd

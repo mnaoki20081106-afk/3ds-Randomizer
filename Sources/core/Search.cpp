@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include "JpNames.hpp"
 #include "Yw2Tables.hpp"
+#include "Yw1Randomizer.hpp"
 
 namespace rnd {
 namespace {
@@ -60,55 +61,74 @@ const char *RarityName(Rarity r) {
     }
 }
 
-void ForEachYokaiInfo(const Yw2Randomizer &r, const std::function<void(const YokaiInfo &)> &fn) {
-    // 名前は日本語（r.SetNames。読めなかった物は元の exe の英語名）。0 は「なし」
-    const JpNames *jp = r.Names();
-    auto YokaiName = [&](uint32_t id) { return YokaiDisplayName(jp, id); };
-    auto Name = [&](NameKind k, const yw2::IdName *t, size_t n, uint32_t id) { return id == 0 ? std::string("なし") : DisplayName(jp, k, t, n, id); };
-    for (const Yokai &y : r.Yokais()) {
+void ForEachYokaiInfo(const GameView &v, const std::function<void(const YokaiInfo &)> &fn) {
+    // 名前は日本語（SetNames。読めなかった物は英語名）。0 は「なし」
+    auto YokaiName = [&](uint32_t id) { return YokaiNameFor(v.names, v.game, id); };
+    auto Name = [&](NameKind k, uint32_t id) { return NameFor(v.names, v.game, k, id); };
+    for (const Yokai &y : *v.yokais) {
         // スカウトできる妖怪・固定の妖怪・レジェンド（ボスは出さない）。
         // ロックしたレジェンドは fa の表では固定と同じ形。生成の時（メモリ上）はレジェンドの印だけなので、ここで同じに扱う
         if (!y.isScoutable && !y.isStatic && !y.isLegendary) continue;
         YokaiInfo i;
         i.name = YokaiName(y.paramId);
-        i.tribe = y.tribe;
+        // 初代の種族 9 はボス（真打の並びでは 10）
+        i.tribe = v.game == GameKind::YW1 && y.tribe == 9 ? 10 : y.tribe;
         i.rank = y.rank;
         i.rare = y.isRare;
         i.legendary = y.isLegendary;
         i.scoutable = y.isScoutable;
         for (int s = 0; s < 5; s++) { i.minStat[s] = y.minStat[s]; i.maxStat[s] = y.maxStat[s]; }
-        i.attack = Name(NameKind::Command, yw2::kAttacks, yw2::kAttacksCount, y.attack);
-        i.technique = Name(NameKind::Command, yw2::kTechniques, yw2::kTechniquesCount, y.technique);
-        i.inspirit = Name(NameKind::Command, yw2::kInspirits, yw2::kInspiritsCount, y.inspirit);
-        i.soultimate = Name(NameKind::Command, yw2::kSoultimates, yw2::kSoultimatesCount, y.soultimate);
-        i.skill = Name(NameKind::Skill, yw2::kSkills, yw2::kSkillsCount, y.skill);
-        for (int d = 0; d < 2; d++) i.drop[d] = Name(NameKind::Item, yw2::kItems, yw2::kItemsCount, y.drop[d]);
-        for (const Evolution &e : r.Evolutions()) {
-            if (!e.base) continue;
-            if (e.base == y.paramId) i.evolveTo.push_back(YokaiName(e.evolveTo) + "（Lv " + std::to_string(e.level) + "）");
-            if (e.evolveTo == y.paramId) i.evolveFrom.push_back(YokaiName(e.base) + "（Lv " + std::to_string(e.level) + "）");
-        }
-        for (const Fusion &f : r.Fusions()) {
-            if (f.baseIsItem || f.evolveToIsItem) continue;
-            const std::string mat = f.materialIsItem ? Name(NameKind::Item, yw2::kItems, yw2::kItemsCount, f.material) : YokaiName(f.material);
-            const bool involved = f.base == y.paramId || f.evolveTo == y.paramId || (!f.materialIsItem && f.material == y.paramId);
-            if (involved) i.fusion.push_back(YokaiName(f.base) + " + " + mat + " → " + YokaiName(f.evolveTo));
-        }
+        i.attack = Name(NameKind::Command, y.attack);
+        i.technique = Name(NameKind::Command, y.technique);
+        i.inspirit = Name(NameKind::Command, y.inspirit);
+        i.soultimate = Name(NameKind::Command, y.soultimate);
+        i.skill = Name(NameKind::Skill, y.skill);
+        for (int d = 0; d < 2; d++) i.drop[d] = Name(NameKind::Item, y.drop[d]);
+        if (v.evolutions)
+            for (const Evolution &e : *v.evolutions) {
+                if (!e.base) continue;
+                if (e.base == y.paramId) i.evolveTo.push_back(YokaiName(e.evolveTo) + "（Lv " + std::to_string(e.level) + "）");
+                if (e.evolveTo == y.paramId) i.evolveFrom.push_back(YokaiName(e.base) + "（Lv " + std::to_string(e.level) + "）");
+            }
+        if (v.fusions)
+            for (const Fusion &f : *v.fusions) {
+                if (f.baseIsItem || f.evolveToIsItem) continue;
+                const std::string mat = f.materialIsItem ? Name(NameKind::Item, f.material) : YokaiName(f.material);
+                const bool involved = f.base == y.paramId || f.evolveTo == y.paramId || (!f.materialIsItem && f.material == y.paramId);
+                if (involved) i.fusion.push_back(YokaiName(f.base) + " + " + mat + " → " + YokaiName(f.evolveTo));
+            }
         fn(i);
     }
 }
 
-bool LoadYokaiInfo(FileStore &store, std::vector<YokaiInfo> &out, std::string &error) {
-    out.clear();
+namespace {
+// 表を読むだけのランダマイザー（ゲームごと）で、日本語の名前を付けて fn に渡す。jp: 日本語の名前を全部読めたか
+bool WithLoaded(FileStore &store, GameKind game, std::string &error, const std::function<void(const GameView &, bool jp)> &fn) {
     Options none;
+    JpNames names;
+    std::string e;
+    if (game == GameKind::YW1) {
+        Yw1Randomizer r(store, none);
+        if (!r.LoadOnly(error)) return false;
+        store.DropCache();   // 妖怪の表は r に写してあるので、名前を読む前にメモリを空ける
+        const bool jp = names.Load(store, r.View(), e);   // 読めなかった物は英語名
+        r.SetNames(&names);
+        fn(r.View(), jp);
+        return true;
+    }
     Yw2Randomizer r(store, none);
     if (!r.LoadOnly(error)) return false;
     store.DropCache();
-    JpNames names;
-    std::string e;
-    names.Load(store, r, e);   // 読めなかった物は英語名
+    const bool jp = names.Load(store, r, e);
     r.SetNames(&names);
-    ForEachYokaiInfo(r, [&](const YokaiInfo &i) { out.push_back(i); });
+    fn(r.View(), jp);
+    return true;
+}
+} // namespace
+
+bool LoadYokaiInfo(FileStore &store, std::vector<YokaiInfo> &out, std::string &error, GameKind game) {
+    out.clear();
+    if (!WithLoaded(store, game, error, [&](const GameView &v, bool) { ForEachYokaiInfo(v, [&](const YokaiInfo &i) { out.push_back(i); }); })) return false;
     if (out.empty()) { error = "妖怪が見つかりません"; return false; }
     return true;
 }
@@ -174,11 +194,11 @@ bool ParseIndexLine(const std::string &line, YokaiInfo &y) {
     return true;
 }
 
-bool WriteIndex(const Yw2Randomizer &r, const std::string &key, Sink &out, size_t &count) {
+bool WriteIndex(const GameView &v, const std::string &key, Sink &out, size_t &count) {
     count = 0;
     const std::string head = std::string(kIndexMagic) + "\t" + Clean(key) + "\n";
     bool ok = out.Write(head.data(), head.size());
-    ForEachYokaiInfo(r, [&](const YokaiInfo &y) {
+    ForEachYokaiInfo(v, [&](const YokaiInfo &y) {
         if (!ok) return;
         const std::string l = IndexLine(y);
         ok = out.Write(l.data(), l.size());
@@ -187,17 +207,11 @@ bool WriteIndex(const Yw2Randomizer &r, const std::string &key, Sink &out, size_
     return ok;
 }
 
-bool BuildIndex(FileStore &store, const std::string &key, Sink &out, size_t &count, std::string &error) {
-    Options none;
-    Yw2Randomizer r(store, none);
-    if (!r.LoadOnly(error)) return false;
-    store.DropCache();   // 妖怪の表は r に写してあるので、名前を読む前にメモリを空ける
-    JpNames names;
-    std::string e;
-    const bool jp = names.Load(store, r, e);
-    r.SetNames(&names);
+bool BuildIndex(FileStore &store, const std::string &key, Sink &out, size_t &count, std::string &error, GameKind game) {
+    bool ok = true;
     // 日本語の名前が読めなかった時は、鍵を変えておく（次の検索で作り直す）
-    if (!WriteIndex(r, jp ? key : key + " names=en", out, count)) { error = "検索用ファイルを書けません"; return false; }
+    if (!WithLoaded(store, game, error, [&](const GameView &v, bool jp) { ok = WriteIndex(v, jp ? key : key + " names=en", out, count); })) return false;
+    if (!ok) { error = "検索用ファイルを書けません"; return false; }
     if (count == 0) { error = "妖怪が見つかりません"; return false; }
     return true;
 }

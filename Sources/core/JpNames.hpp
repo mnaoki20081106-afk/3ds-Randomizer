@@ -19,7 +19,9 @@ class JpNames {
 public:
     // r の妖怪（LoadOnly かランダム化の後）と、元の exe の表にある番号の名前を読む。
     // 読めなかった種類があれば false（error に理由。読めた種類は使える）
-    bool Load(FileStore &store, const Yw2Randomizer &r, std::string &error);
+    bool Load(FileStore &store, const Yw2Randomizer &r, std::string &error) { return Load(store, r.View(), error); }
+    // 初代: 表の名前に版の番号が付くので、名前の頭で一番新しい版を探す（fa は Yw1Randomizer::KeepNames で開く）
+    bool Load(FileStore &store, const GameView &v, std::string &error);
     const char *Find(NameKind k, uint32_t id) const;   // 無ければ nullptr
     size_t Count(NameKind k) const { return _e[int(k)].size(); }
     // 「日本語名: 妖怪 700 / 技 1000 / …」
@@ -36,4 +38,7 @@ private:
 // 表示する名前: 日本語 → 元の exe の英語名 → 0x…（names が nullptr なら英語から）
 std::string DisplayName(const JpNames *names, NameKind k, const yw2::IdName *t, size_t n, uint32_t id);
 std::string YokaiDisplayName(const JpNames *names, uint32_t paramId);
+// ゲームごと: 日本語 → 英語名（真打は元の exe・初代は YKWrandomizer の表）→ 0x…。技は こうげき〜ひっさつ をまとめて探す。0 は「なし」
+std::string NameFor(const JpNames *names, GameKind game, NameKind k, uint32_t id);
+std::string YokaiNameFor(const JpNames *names, GameKind game, uint32_t paramId);
 } // namespace rnd

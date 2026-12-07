@@ -21,6 +21,10 @@ public:
     std::string Log() const;
     void WriteLog(const std::function<void(const char *)> &out) const;
     bool LoadOnly(std::string &error) { return Load(error); }
+    // ログ・検索で使う日本語の名前（無ければ英語名）。names は使う間ずっと残しておく
+    void SetNames(const JpNames *names) { _names = names; }
+    const JpNames *Names() const { return _names; }
+    GameView View() const { return {GameKind::YW1, &_yokais, &_evolutions, &_fusions, _names}; }
     const std::vector<Yokai> &Yokais() const { return _yokais; }
     const std::vector<Evolution> &Evolutions() const { return _evolutions; }
     const std::vector<Fusion> &Fusions() const { return _fusions; }
@@ -65,8 +69,6 @@ private:
     std::vector<size_t> _paramAt, _baseAt;   // _yokais[i] の項目の位置
     std::vector<Yokai> _yokais;
     std::vector<bool> _show;                 // ShowInMedalium
-    std::vector<int> _evolveLevelOf;         // 進化の Lv（_yokais と同じ並び）
-    std::vector<uint32_t> _evolveTo;
     std::vector<Evolution> _evolutions;
     std::vector<Fusion> _fusions;
     std::vector<uint32_t> _items, _buyable;  // 装備・消費アイテム / 買えるもの
@@ -74,5 +76,6 @@ private:
     std::vector<std::string> _notes;
     struct LegendNote { uint32_t id, seal[8]; };
     std::vector<LegendNote> _legendNotes;
+    const JpNames *_names = nullptr;
 };
 } // namespace rnd

@@ -152,6 +152,17 @@ int FixAttributeTypes(Bytes &param);
 
 class JpNames;
 
+// どのゲームの表か（名前の表・種族の並びが違う）
+enum class GameKind : uint8_t { YW2, YW1 };
+// 検索・名前で使う、読んだ（またはランダム化した）妖怪・進化・合体
+struct GameView {
+    GameKind game = GameKind::YW2;
+    const std::vector<Yokai> *yokais = nullptr;
+    const std::vector<Evolution> *evolutions = nullptr;
+    const std::vector<Fusion> *fusions = nullptr;
+    const JpNames *names = nullptr;
+};
+
 class Yw2Randomizer {
 public:
     Yw2Randomizer(FileStore &files, const Options &opt) : _files(&files), _opt(opt), _rng(opt.seed) {}
@@ -163,6 +174,7 @@ public:
     // ログ・検索で使う日本語の名前（無ければ元の exe の英語名）。names は使う間ずっと残しておく
     void SetNames(const JpNames *names) { _names = names; }
     const JpNames *Names() const { return _names; }
+    GameView View() const { return {GameKind::YW2, &_yokais, &_evolutions, &_fusions, _names}; }
     // ランダム化のログ（random_log.txt）
     std::string Log() const;
     void WriteLog(const std::function<void(const char *)> &out) const;

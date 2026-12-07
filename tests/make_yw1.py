@@ -4,17 +4,18 @@ import struct, sys, zlib
 def u32(v): return struct.pack('<I', v & 0xffffffff)
 def f32(v): return struct.pack('<f', v)
 
-def cfg(entries, strings=b'STR\0'):
-    # entries: (名前, [値]) 。値は int か float
-    body = b''; keys = []
+def cfg(entries):
+    # entries: (名前, [値]) 。値は int / float / str（Shift-JIS で文字の表へ）
+    body = b''; keys = []; strings = b''
     for name, vals in entries:
         if name not in keys: keys.append(name)
         types = bytearray((len(vals) + 3) // 4)
         enc = b''
         for k, v in enumerate(vals):
-            t = 2 if isinstance(v, float) else 1
+            t = 2 if isinstance(v, float) else 0 if isinstance(v, str) else 1
             types[k // 4] |= t << (k % 4 * 2)
-            enc += f32(v) if isinstance(v, float) else u32(v)
+            if isinstance(v, str): enc += u32(len(strings)); strings += v.encode('cp932') + b'\0'
+            else: enc += f32(v) if isinstance(v, float) else u32(v)
         e = u32(zlib.crc32(name.encode())) + bytes([len(vals)]) + bytes(types)
         while (16 + len(body) + len(e)) % 4: e += b'\xff'
         body += e + enc
@@ -61,9 +62,9 @@ bases = []
 for i in range(N):
     bases.append([bid[i], 0, i, 0, 0x40000 + i, 0, 0, 0, 0, 0, 0, i % 6, 0, 1 if i == 12 else 0] + [0] * 10)
 chara_base = cfg([('CHARA_BASE_INFO_BEGIN', [0]), ('CHARA_BASE_INFO_END', [])] + block('CHARA_BASE_YOKAI_INFO', bases))
-items = cfg(block('ITEM_EQUIPMENT', [[ITEM[k], 0, 0, 0, 0, 0, 99, 1, 1, 0, 5, 100 * (k + 1), 0, 0, 0] for k in range(3)]) +
-            block('ITEM_CONSUME', [[ITEM[k], 0, 0, 0, 0, 0, 99, 1, 1, 0, 5, 0 if k == 5 else 30, 0, 0, 0] for k in range(3, 6)]) +
-            block('ITEM_IMPORTANT', [[KEY, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]]))
+items = cfg(block('ITEM_EQUIPMENT', [[ITEM[k], 0x70000 + k, 0, 0, 0, 0, 99, 1, 1, 0, 5, 100 * (k + 1), 0, 0, 0] for k in range(3)]) +
+            block('ITEM_CONSUME', [[ITEM[k], 0x70000 + k, 0, 0, 0, 0, 99, 1, 1, 0, 5, 0 if k == 5 else 30, 0, 0, 0] for k in range(3, 6)]) +
+            block('ITEM_IMPORTANT', [[KEY, 0x7FFFF, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]]))
 combine = cfg(block('COMBINE_INFO', [[0, pid[8], 1, ITEM[1], 0, pid[9], 0xC1], [0, pid[10], 0, pid[11], 0, pid[1], 0xC2],
                                      [1, ITEM[0], 1, ITEM[1], 1, ITEM[2], 0xC3]]))
 legend = cfg(block('LEGEND_DATA_CONFIG', [[0xD1, pid[12]] + [pid[0], 0] * 8 + [8]]))
@@ -74,7 +75,31 @@ def enc(ids): return cfg(block('ENCOUNT_TABLE', [[0xE2, 0, 1]]) + block('ENCOUNT
 def tbox(ids): return cfg(block('ITABLE_DATA_MORE', [[x, 1, 100, 0, 0] for x in ids]))
 def shop(ids): return cfg(block('SHOP_CONFIG_INFO', [[0x50 + k, x, 0 if x == KEY else 100, 0, 0, 0, 0, 0, 0, 0, 0] for k, x in enumerate(ids)]))
 
+# 日本語の名前（テスト用に作った文字。ゲームの文字ではない）
+src = open(__file__.rsplit('/', 1)[0] + '/../Sources/core/YkwTables.cpp').read()
+def ykw_ids(name):
+    b = src[src.index('kYW1_%s[] = {' % name):]
+    return [int(x, 16) for x in __import__('re').findall(r'\{0x([0-9A-Fa-f]+)u', b[:b.index('};')])]
+cmds = [x for t in ('attacks', 'techniques', 'inspirits', 'soultimates') for x in ykw_ids(t)]
+skills = ykw_ids('skills')
+def noun(tid, name): return ('NOUN_INFO', [tid, 0, 0, 0, 0, name, 0])
+def text(nouns): return cfg(block('TEXT_INFO', [[7, 0, 'ちがう']]) + block('NOUN_INFO', [list(n[1]) for n in nouns]))
+chara_text = text([noun(0x40000 + i, '[妖/よう]怪%d' % i) for i in range(N)])
+skill_text = text([noun(0x50000 + j, 'わざ%d' % j) for j in range(len(cmds))])
+ability_text = text([noun(0x60000 + j, 'スキル%d' % j) for j in range(len(skills))])
+item_text = text([noun(0x70000 + k, 'アイテム%d' % k) for k in range(6)] + [noun(0x7FFFF, 'だいじなもの')])
+battle_command = cfg(block('BATTLE_COMMAND_INFO', [[c, 0x50000 + j] + [0] * 31 for j, c in enumerate(cmds)]))
+chara_ability = cfg(block('CHARA_ABILITY_CONFIG_INFO', [[c, 0x60000 + j, 0, 0, 0] for j, c in enumerate(skills)]))
+
 base = {
+    'data/res/text/chara_text_ja.cfg.bin': chara_text,
+    'data/res/text/chara_text_en.cfg.bin': b'EN',   # _ja の方を使う
+    'data/res/text/skill_text_ja.cfg.bin': skill_text,
+    'data/res/text/chara_ability_text_ja.cfg.bin': ability_text,
+    'data/res/text/item_text_ja.cfg.bin': item_text,
+    'data/res/battle/battle_command_0.02.cfg.bin': battle_command,
+    'data/res/battle/battle_command_config.cfg.bin': b'CONFIG',   # 使わない
+    'data/res/character/chara_ability_0.03.cfg.bin': chara_ability,
     'data/res/character/chara_param_0.02.cfg.bin': chara_param,
     'data/res/character/chara_param_0.01.cfg.bin': b'OLD',   # 古い版（使わない）
     'data/res/character/chara_base_0.04j.cfg.bin': chara_base,
@@ -122,7 +147,6 @@ def arc0(files, path):
     hdr = struct.pack('<IiiiiihhiiiIIIIiiIi', 0x30435241, *offs, len(dent), len(dent), len(fent), 0, 0, 0, 0, 0, 0, len(dent), len(fent), 0, 0)
     open(path, 'wb').write(hdr + body + data)
 
-src = open(__file__.rsplit('/', 1)[0] + '/../Sources/core/YkwTables.cpp').read()
 assert '{0x%08Xu' % STATIC in src[src.index('kYW1_statics[]'):src.index('kYW1_tribes[]')], 'STATIC は kYW1_statics の番号にする'
 arc0(base, sys.argv[1])
 arc0(update, sys.argv[2])

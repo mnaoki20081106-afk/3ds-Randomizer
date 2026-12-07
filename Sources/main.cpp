@@ -70,30 +70,21 @@ static void InitPreparingMenu(PluginMenu &menu) {
     AddCommon(menu, new MenuFolder("テスト", "このゲームのランダム化は準備中です。解析のため「名前の表を書き出す」の結果を送ってください"));
 }
 
-// 妖怪ウォッチ（初代）: 生成と消すだけ（検索・保存・日本語の名前はまだ）
-static void InitYw1Menu(PluginMenu &menu) {
-    menu += new MenuEntry(RandomizerName(), nullptr, RandomizerEntry,
-                          "YKWrandomizer の初代の処理で、ランダム化した yw1_a.fa を作る。\n"
-                          "作った fa は Luma の LayeredFS の場所に置くので、起動し直せばそのまま遊べる。\n"
-                          "ストーリーで要る妖怪・アイテムの修正はいつも入れる。\n"
-                          "設定画面: L/R でタブ、↑↓で項目、←→で値、START で生成");
-    menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
-                          "/luma/titles/ に置いた yw1_a.fa を消して、元のゲームに戻す");
-    AddCommon(menu, new MenuFolder("テスト"));
-}
-
+// 真打・初代で同じメニュー（999ダメージの修正は真打の古い版だけの問題なので真打だけ）
 static void InitMenu(PluginMenu &menu) {
+    const Game::Info &game = Game::Current();
+    const bool yw2 = game.id == Game::Id::YW2;
     menu += new MenuEntry(RandomizerName(), nullptr, RandomizerEntry,
-                          "元の exe と同じ項目を選んで、ランダム化した yw2_a.fa を作る。\n"
+                          std::string(yw2 ? "元の exe と同じ項目を選んで" : "YKWrandomizer と同じ処理で") + "、ランダム化した " + game.faName + " を作る。\n"
                           "作った fa は Luma の LayeredFS の場所に置くので、起動し直せばそのまま遊べる。\n"
                           "設定済なら「今の設定で再生成」も選べる（設定画面を開かずに前回の設定で作る）。\n"
                           "設定画面: L/R でタブ、↑↓で項目、←→で値、START で生成");
     menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
-                          "/luma/titles/ に置いた yw2_a.fa を消して、元のゲームに戻す");
+                          std::string("/luma/titles/ に置いた ") + game.faName + " を消して、元のゲームに戻す");
     menu += new MenuEntry("ランダム化の結果を検索（ネタバレ注意）", nullptr, [](MenuEntry *) { App::SearchEntry(); },
                           "ランダム化した妖怪を、種族・ランク・レアリティ・スキル・こうげき・妖術・とりつき・ひっさつで探す（一覧から選ぶ）。\n"
                           "注意: 結果を見ると、ゲームの面白さを損ねる可能性があります。");
-    menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
+    if (yw2) menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
                           "v0.2.21 までに作った fa で、妖術が 999 ダメージになるバグを直す。\n"
                           "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
                           "作り直さないので、今のセーブデータのまま遊べる");
@@ -111,7 +102,7 @@ static void InitMenu(PluginMenu &menu) {
 
     MenuFolder *test = new MenuFolder("テスト");
     *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
-                           "ゲームの RomFS から yw2_a.fa を探して、大きさ・先頭・読み込み速度を表示する");
+                           std::string("ゲームの RomFS から ") + game.faName + " を探して、大きさ・先頭・読み込み速度を表示する");
     *test += new MenuEntry("fa の表を調べる", nullptr, App::FaTablesEntry,
                            "元の fa と SD の fa の表（ファイル数・名前表の読み方・主なファイルが見つかるか）を表示する。\n"
                            "保存や検索で「fa にありません」と出る時に、その画面を送ってください");
@@ -127,7 +118,7 @@ int main(void) {
     menu->ShowWelcomeMessage(false);
 
     if (game.id == Game::Id::YW2) InitMenu(*menu);
-    else if (game.id == Game::Id::YW1) InitYw1Menu(*menu);
+    else if (game.id == Game::Id::YW1) InitMenu(*menu);
     else InitPreparingMenu(*menu);
     Process::SetProcessEventCallback(OnProcessEvent);
 

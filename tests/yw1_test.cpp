@@ -5,6 +5,8 @@
 #include "Arc0.hpp"
 #include "CfgDoc.hpp"
 #include "Yw1Randomizer.hpp"
+#include "JpNames.hpp"
+#include "Search.hpp"
 
 using namespace rnd;
 struct FileSource : Source {
@@ -182,6 +184,43 @@ int main(int, char **argv) {
     CHECK(s7.ents[s7r[0]].vals[1] == 0x389FE8FCu && s7.ents[s7r[0]].I(2) == 100);   // 詰み防止（コイのクエスト）
     CHECK(ReadPath(base, "data/res/other.bin", before) && ReadPath(ob, "data/res/other.bin", after) && before == after);
 
+    // 日本語の名前・検索（真打と同じ形）: 書き出した fa から読む
+    {
+        FileStore store(ob, nullptr);
+        std::vector<YokaiInfo> info;
+        CHECK(LoadYokaiInfo(store, info, err, GameKind::YW1));
+        bool jpYokai = false, jpCmd = false, jpSkill = false, jpItem = false, boss = false;
+        for (const YokaiInfo &y : info) {
+            jpYokai |= y.name.find("妖怪") == 0;   // ふりがなの印は外れる
+            jpCmd |= y.attack.find("わざ") == 0;
+            jpSkill |= y.skill.find("スキル") == 0;
+            jpItem |= y.drop[0].find("アイテム") == 0 || y.drop[0] == "だいじなもの";
+            boss |= y.tribe == 10;
+            CHECK(y.tribe >= 1 && y.tribe <= 10 && y.tribe != 9);   // 初代に「かいま」は無い
+        }
+        std::printf("  検索: %u 体 / 例 %s %s %s %s\n", unsigned(info.size()), info[0].name.c_str(), info[0].attack.c_str(), info[0].skill.c_str(), info[0].drop[0].c_str());
+        CHECK(jpYokai && jpCmd && jpSkill && jpItem);
+        // 検索用ファイル
+        struct Mem : Sink {
+            std::string s;
+            bool Write(const void *b, size_t n) override { s.append((const char *)b, n); return true; }
+            bool WriteAt(uint64_t, const void *, size_t) override { return false; }
+        } mem;
+        size_t count = 0;
+        FileStore store2(ob, nullptr);
+        CHECK(BuildIndex(store2, "key", mem, count, err, GameKind::YW1) && count == info.size());
+        CHECK(mem.s.compare(0, 14, "YW2SEARCH2\tkey") == 0);   // 日本語の名前が全部読めた（names=en が付かない）
+        YokaiInfo back;
+        const size_t nl = mem.s.find('\n');
+        CHECK(ParseIndexLine(mem.s.substr(nl + 1, mem.s.find('\n', nl + 1) - nl - 1), back) && back.name == info[0].name);
+    }
+    // 保存・復元で使う一覧（ランダム化が書き換えるファイル）
+    {
+        FileStore store(base, &update);
+        Yw1Randomizer::MarkTouched(store);
+        CHECK(store.Tables().size() == 6);
+        CHECK(store.InPlaceFiles().size() == 6);   // 野生 3・宝箱 1・ショップ 2
+    }
     // 同じシードなら同じ結果
     if (Run(argv[1], argv[2], argv[4], argv[5], 777, log2)) return 1;
     CHECK(log1 == log2);
