@@ -20,8 +20,8 @@ std::string Hex(uint32_t id) {
 
 const char *TribeName(int tribe) {
     // 元の exe の並び（Untribe, Brave, Mysterious, Tough, Charming, Heartful, Shady, Eerie, Slippery, Wicked, Boss）
-    static const char *const kJa[] = {"なし", "イサマシ", "フシギ", "ゴーケツ", "プリチー", "ポカポカ", "ウスラカゲ", "ブキミー", "ニョロロン"};
-    if (tribe >= 0 && tribe < 9) return kJa[tribe];
+    static const char *const kJa[] = {"なし", "イサマシ", "フシギ", "ゴーケツ", "プリチー", "ポカポカ", "ウスラカゲ", "ブキミー", "ニョロロン", "かいま", "ボス"};
+    if (tribe >= 0 && tribe < 11) return kJa[tribe];
     if (tribe >= 0 && size_t(tribe) < yw2::kTribesCount) return yw2::kTribes[tribe];
     return "?";
 }
