@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include "Stream.hpp"
 
 namespace rnd {
 // in の deflate データを展開して out の後ろに足す。壊れていれば false
@@ -16,4 +17,6 @@ struct InflateOut {
     virtual ~InflateOut() = default;
 };
 bool InflateStream(const uint8_t *in, size_t len, InflateOut &out);
+// 同じことを、src の off から len バイトを 16KB ずつ読みながら行う（圧縮分をメモリに置かない）
+bool InflateStream(Source &src, uint64_t off, size_t len, InflateOut &out);
 }

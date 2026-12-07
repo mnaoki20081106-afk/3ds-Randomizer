@@ -11,7 +11,7 @@ bool Level5Decompress(const uint8_t *data, size_t size, Bytes &out);
 // 渡す中身と成否は Level5Decompress と同じ
 bool Level5DecompressStream(const uint8_t *data, size_t size, const std::function<void(const uint8_t *, size_t)> &sink);
 // 同じことを、圧縮されたものを fa（src の off から n バイト）から 16KB ずつ読みながら行う（全体をメモリに置かない）。
-// 方式 5（zlib）は扱わない（false）
+// 全方式（zlib も）。使うメモリは 64KB + 16KB ほどで、表の大きさによらない
 bool Level5StreamFromSource(Source &src, uint64_t off, uint64_t n, const std::function<void(const uint8_t *, size_t)> &sink);
 // 無圧縮（方式 0）で包む
 Bytes Level5WrapNone(const Bytes &raw);

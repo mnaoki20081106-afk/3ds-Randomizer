@@ -64,7 +64,7 @@ struct MemTemp : TempFile {
     bool Read(uint64_t o, void *p, size_t n) override { if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
     uint64_t Size() override { return b.size(); }
 };
-static int WalkSame(const char *path, bool zlib) {
+static int WalkSame(const char *path) {
     std::string err;
     FileSource s1(path), s2(path);
     MemTemp d, f, n;
@@ -76,7 +76,7 @@ static int WalkSame(const char *path, bool zlib) {
     if (!w.Open(s1, d, f, n, err)) std::printf("walk: %s\n", err.c_str());
     CHECK(err.empty());
     MemCheck() = nullptr;
-    CHECK(asked == 0 || zlib);   // zlib の表だけは圧縮分をまとめて読む
+    CHECK(asked == 0);   // zlib の表も含め、大きなメモリを 1 回も頼まない
     Arc0 a;
     std::vector<std::string> all;
     {
@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
     if (SameAsFull(argv[1], {"data/res/map/t101d01/"}, streamed) ||
         SameAsFull(argv[1], {"data/res/shop/", "data/res/map/t101d01/", "nothing/"}, streamed) || SameAsFull(argv[1], {}, streamed))
         return 1;
-    if (WalkSame(argv[1], std::string(argv[1]).find("zlib") != std::string::npos)) return 1;
+    if (WalkSame(argv[1])) return 1;
     FileSource src(argv[1]);
     Arc0 a;
     CHECK(a.Open(src, err, {"data/res/map/t101d01/"}));

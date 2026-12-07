@@ -127,11 +127,17 @@ bool Level5Decompress(const uint8_t *d, size_t n, Bytes &out) {
 namespace {
 // 展開した後ろ 64 KB だけを持つ出し口。16 KB たまるごとに sink へ渡す。size を超えた分は渡さない
 struct RingOut final : InflateOut {
+    // zlib の窓（32KB）+ まだ渡していない分（16KB まで）が入ればよい
     static constexpr size_t kSize = 64 * 1024, kMask = kSize - 1, kFlush = 16 * 1024;
-    Bytes buf;
+    uint8_t *buf;
     size_t total = 0, flushed = 0, limit;
     const std::function<void(const uint8_t *, size_t)> &sink;
-    RingOut(size_t lim, const std::function<void(const uint8_t *, size_t)> &s) : buf(kSize), limit(lim), sink(s) {}
+    RingOut(size_t lim, const std::function<void(const uint8_t *, size_t)> &s)
+        : buf(new (std::nothrow) uint8_t[kSize]), limit(lim), sink(s) {}
+    ~RingOut() override { delete[] buf; }
+    RingOut(const RingOut &) = delete;
+    RingOut &operator=(const RingOut &) = delete;
+    bool Ok() const { return buf != nullptr; }
     void Put(uint8_t b) override {
         buf[total & kMask] = b;
         total++;
@@ -145,7 +151,7 @@ struct RingOut final : InflateOut {
             const size_t at = flushed & kMask;
             size_t len = end - flushed;
             if (len > kSize - at) len = kSize - at;
-            sink(buf.data() + at, len);
+            sink(buf + at, len);
             flushed += len;
         }
         if (flushed < total) flushed = total;   // limit を超えた分は捨てる
@@ -280,6 +286,7 @@ bool Level5DecompressStream(const uint8_t *d, size_t n, const std::function<void
     }
     if (method > 5) return false;
     RingOut out(size, sink);
+    if (!out.Ok()) return false;
     bool ok = true;
     if (method == 5) {   // Zlib と同じ
         const uint8_t *p = d + 4;
@@ -311,12 +318,21 @@ bool Level5StreamFromSource(Source &src, uint64_t off, uint64_t n, const std::fu
         }
         return true;
     }
-    if (method >= 5) return false;
+    if (method > 5) return false;
     RingOut out(size, sink);
-    SrcIn *in = new (std::nothrow) SrcIn(src, off, n);
-    if (!in) return false;
-    const bool ok = StreamCore(*in, size_t(n), size, method, out);
-    delete in;
+    if (!out.Ok()) return false;
+    bool ok;
+    if (method == 5) {   // zlib: ヘッダー（2 バイト）があれば飛ばし、fa から 16KB ずつ読みながら展開する
+        uint64_t p = off + 4, len = n - 4;
+        uint8_t zh[2];
+        if (len >= 2 && src.Read(p, zh, 2) && (zh[0] & 0x0F) == 8 && ((zh[0] << 8) | zh[1]) % 31 == 0) { p += 2; len -= 2; }
+        ok = InflateStream(src, p, size_t(len), out);
+    } else {
+        SrcIn *in = new (std::nothrow) SrcIn(src, off, n);
+        if (!in) return false;
+        ok = StreamCore(*in, size_t(n), size, method, out);
+        delete in;
+    }
     if (ok) out.Flush();
     return ok;
 }

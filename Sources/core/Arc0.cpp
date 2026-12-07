@@ -151,7 +151,6 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
 
     // 表を読むのに要るメモリ（圧縮されたもの + 展開したもの）があるか確かめてから読む
     auto readTable = [&](uint64_t off, uint64_t size, Bytes &plain, const char *what) {
-        Bytes raw;
         uint8_t head[4];
         if (size < 4 || !src.Read(off, head, 4)) { error = std::string(what) + "を読めません"; return false; }
         if ((head[0] & 7) == 0) {
@@ -167,8 +166,8 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
             if (!ReadBlock(src, off + 4, n, plain)) { error = std::string(what) + "を読めません"; return false; }
             return true;
         }
-        if ((head[0] & 7) >= 1 && (head[0] & 7) <= 4) {
-            // LZ10・Huffman・RLE: 圧縮されたものは少しずつ読み、展開したものだけを持つ（妖怪ウォッチ3 のように表が大きい fa のため）
+        if ((head[0] & 7) >= 1 && (head[0] & 7) <= 5) {
+            // LZ10・Huffman・RLE・zlib: 圧縮されたものは少しずつ読み、展開したものだけを持つ（妖怪ウォッチ3 のように表が大きい fa のため）
             const uint32_t need = Level5Size(head);
             if (!Room(size_t(need) + 4096)) {
                 char b[128];
@@ -183,26 +182,11 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
             if (!ok) { error = std::string(what) + "を展開できません"; return false; }
             return true;
         }
-        if (!Room(size_t(size))) {
-            char b[160];
-            std::snprintf(b, sizeof b, "%s: メモリが足りません（圧縮分 %u KB を読めない）", what, unsigned(size / 1024));
-            error = b;
-            return false;
-        }
-        if (!ReadBlock(src, off, size, raw)) { error = std::string(what) + "を読めません"; return false; }
-        const uint32_t need = Level5Size(raw.data());
-        if (!Room(size_t(need) + 4096)) {
-            char b[128];
-            std::snprintf(b, sizeof b, "%s: メモリが足りません（展開に約 %u KB + 圧縮分 %u KB 必要）", what, unsigned(need / 1024),
-                          unsigned(size / 1024));
-            error = b;
-            return false;
-        }
-        if (!Level5Decompress(raw.data(), raw.size(), plain)) { error = std::string(what) + "を展開できません"; return false; }
-        return true;
+        error = std::string(what) + "の圧縮方式が分かりません";
+        return false;
     };
 
-    // ファイル表: zlib 以外は fa から少しずつ読む。zlib は圧縮分だけひとかたまりで読み、少しずつ展開する
+    // ファイル表: どの方式でも fa から少しずつ読む
     auto readFileTable = [&](size_t want) {
         const char *what = "ファイル表";
         const uint64_t off = _fileOff, size = _nameOff - _fileOff;
@@ -224,20 +208,8 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
         } else if (method == 1) {
             ChunkOut o{_fileTable};
             room = Lz10Core(src, off, size, plainSize, o);
-        } else if (method != 5) {   // Huffman・RLE: fa から 16KB ずつ読みながら展開する
+        } else {   // Huffman・RLE・zlib: fa から 16KB ずつ読みながら展開する
             ok = Level5StreamFromSource(src, off, size, [&](const uint8_t *p, size_t n) {
-                if (room && _fileTable.size() < want) room = _fileTable.Append(p, std::min(n, want - _fileTable.size()));
-            });
-        } else {
-            Bytes raw;
-            if (!Room(size_t(size))) {
-                char b[160];
-                std::snprintf(b, sizeof b, "%s: メモリが足りません（圧縮分 %u KB をひとかたまりで読めない・方式 %d）", what, unsigned(size / 1024), method);
-                error = b;
-                return false;
-            }
-            if (!ReadBlock(src, off, size, raw)) { error = std::string(what) + "を読めません"; return false; }
-            ok = Level5DecompressStream(raw.data(), raw.size(), [&](const uint8_t *p, size_t n) {
                 if (room && _fileTable.size() < want) room = _fileTable.Append(p, std::min(n, want - _fileTable.size()));
             });
         }
@@ -281,23 +253,12 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     // 名前表: 全体（展開すると数百 KB）をメモリに持たず、展開しながら必要な名前だけを拾う。
     // フォルダ名と、残すフォルダのファイル名だけを取り出し、全ファイルの CRC を確かめる
     const uint64_t nameSize = _dataOffset - _nameOff;
-    // 圧縮分も fa から少しずつ読む（zlib だけは圧縮分をひとかたまりで読む）
+    // 圧縮分も fa から少しずつ読む（どの方式でも）
     uint8_t nameHead[4];
     if (nameSize < 4 || !src.Read(_nameOff, nameHead, 4)) { error = "名前表を読めません"; return false; }
     _nameTableSize = Level5Size(nameHead);
     _nameMethod = nameHead[0] & 7;
-    Bytes raw;
-    if (_nameMethod == 5) {
-        if (!Room(size_t(nameSize))) {
-            char b[96];
-            std::snprintf(b, sizeof b, "名前表: メモリが足りません（圧縮分 %u KB を読めない）", unsigned(nameSize / 1024));
-            error = b;
-            return false;
-        }
-        if (!ReadBlock(src, _nameOff, nameSize, raw)) { error = "名前表を読めません"; return false; }
-    }
     const NameStream stream = [&](const std::function<void(const uint8_t *, size_t)> &sink) {
-        if (_nameMethod == 5) return Level5DecompressStream(raw.data(), raw.size(), sink);
         return Level5StreamFromSource(src, _nameOff, nameSize, sink);
     };
     error.clear();
@@ -309,7 +270,6 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
     _nameMode = !room ? 3 : ForceFullNames() ? 1 : ordered ? 2 : 1;
     if (!room) { error = "名前表: メモリが足りません（少しずつ展開するのに約 100 KB 必要）"; return false; }
     // 名前の並びが想定と違う、または CRC が合わない fa: 全部展開する（CRC が合わない時は名前を全部残す）
-    Bytes().swap(raw);
     Bytes names;
     if (!readTable(_nameOff, nameSize, names, "名前表")) return false;
     _dirNameBlob.clear();

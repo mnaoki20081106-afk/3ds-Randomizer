@@ -31,8 +31,8 @@ static void Same(const Bytes &in, const char *what) {
         bool Read(uint64_t o, void *p, size_t n) override { if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
         uint64_t Size() override { return b.size(); }
     };
-    // zlib 以外は fa から少しずつ読む展開（ファイル表・名前表用）も同じ結果。前後に余計なデータがあっても範囲だけ読む
-    if (in.size() >= 4 && (in[0] & 7) <= 4) {
+    // fa から少しずつ読む展開（ファイル表・名前表用。zlib も）も同じ結果。前後に余計なデータがあっても範囲だけ読む
+    if (in.size() >= 4 && (in[0] & 7) <= 5) {
         Mem m;
         m.b.assign(3, 0xEE);
         m.b.insert(m.b.end(), in.begin(), in.end());

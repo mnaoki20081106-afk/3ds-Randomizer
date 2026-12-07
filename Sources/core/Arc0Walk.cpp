@@ -5,7 +5,7 @@
 
 namespace rnd {
 namespace {
-// 表を 1 つ展開しながら一時ファイルに書く。zlib（方式 5）だけは圧縮分をひとかたまりで読む
+// 表を 1 つ展開しながら一時ファイルに書く
 bool Unpack(Source &fa, uint64_t off, uint64_t size, TempFile &out, uint64_t want, const char *what, std::string &error) {
     uint8_t head[4];
     if (size < 4 || !fa.Read(off, head, 4)) { error = std::string(what) + "を読めません"; return false; }
@@ -16,19 +16,8 @@ bool Unpack(Source &fa, uint64_t off, uint64_t size, TempFile &out, uint64_t wan
         if (n > want - have) n = size_t(want - have);
         wrote = out.Append(p, n);
     };
-    bool ok;
-    if ((head[0] & 7) == 5) {
-        if (!Room(size_t(size))) {
-            char b[128];
-            std::snprintf(b, sizeof b, "%s: メモリが足りません（zlib の圧縮分 %u KB を読めない）", what, unsigned(size / 1024));
-            error = b;
-            return false;
-        }
-        Bytes raw(static_cast<size_t>(size));
-        ok = fa.Read(off, raw.data(), raw.size()) && Level5DecompressStream(raw.data(), raw.size(), sink);
-    } else {
-        ok = Level5StreamFromSource(fa, off, size, sink);
-    }
+    // どの方式（zlib も）でも、圧縮分は fa から 16KB ずつ読む（大きなひとかたまりを頼まない）
+    const bool ok = Level5StreamFromSource(fa, off, size, sink);
     if (!wrote) { error = std::string(what) + ": SD に書けません"; return false; }
     if (!ok) { error = std::string(what) + "を展開できません"; return false; }
     if (want != UINT64_MAX && out.Size() < want) { error = std::string(what) + "が短すぎます"; return false; }
