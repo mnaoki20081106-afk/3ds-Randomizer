@@ -50,6 +50,13 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
   - 図鑑に載るのに仲間にできない 27 体のうち 22 体（赤鬼・青鬼…つづらチュン太夫）はボス。5 体はレジェンド。どちらも対象外
   - 指名手配妖怪は 52 体（item_text_ja のトロフィーの説明「指名手配妖怪　「○○」を つかまえた」から）。chara_base には全部あるが、chara_param_0.02 には 1 体も無い → 能力の表は別のファイル
   - v0.2.60 で「名前の表を書き出す」に quest・event・sys・legend・capsule・shop を足した。ユーザーに書き出してもらい、指名手配妖怪の能力の表を探す
+  - 2 回目の書き出しで調べた結果（確かめたこと）:
+    - quest/wanted_config_0.04l の WANTED_INFO が 52 件 = [chara_base の id, フラグの id]。フラグの id は sys/flag_config と system_text にだけある
+    - WANTED_ACT は町の座標（float）。バトルではなく、町で見つけて捕まえる妖怪
+    - chara_base で指名手配妖怪だけ 4 番目の値が 5（ほかは 0）。メダルの絵などの値は全部 0
+    - 52 体の id は chara_base・wanted_config 以外のどのファイル（chara_param・common_enc・マップ・ガシャ・合体）にも無い
+    - → 能力・わざ・メダルのデータが元から無い。仲間にするには表に無いデータを作ることになり、推測になるうえ落ちる危険が大きいので、実装しない（ユーザーに報告済み）
+  - legend_config(19)・capsule_config(11)・combine_config(7)・shop_shp*(11) の形は実物で想定どおり。実物の fa でテストを 20 シード回して通った（実機は未確認）
 - 妖怪ウォッチ3 スキヤキ（`00040000001AF400`）: メニューは「テスト」だけ（`InitPreparingMenu`）。ランダム化は未実装
 - ユーザーの依頼: [Tiniifan/YKWrandomizer](https://github.com/Tiniifan/YKWrandomizer)（MIT）の YW1・YW3 の処理を「そのままパクって」、真打の 3gx の機能（検索・保存/復元・日本語名など）に合わせて移す。特に次の 2 つを絶対に起こさない
   - ストーリー進行に必要な妖怪が手に入らなくなる
