@@ -441,7 +441,8 @@ public:
     // 保存・リストア: 何個目のファイルか
     void Files(size_t done, size_t total, const std::string &name = std::string()) {
         if (total) _overall = _lo + int(u64(_hi - _lo) * done / total);
-        _step = Utils::Format("%u / %u ファイル", unsigned(done), unsigned(total)) + (name.empty() ? "" : "  " + name);
+        _step = (total ? Utils::Format("%u / %u ファイル", unsigned(done), unsigned(total)) : Utils::Format("%u ファイル目", unsigned(done + 1))) +
+                (name.empty() ? "" : "  " + name);
         Draw(false);
     }
     // 下画面の見出し（初めは「生成中」）
@@ -1502,10 +1503,10 @@ bool RemoveGenerated() {
     return true;
 }
 
-// テスト: 名前の表を書き出す（解析用。押した時だけ SD に書く）。どのゲームでも動く
-// RomFS（本体・更新データ）のルートにある fa を全部開き、表のファイルを text_dump/<base|update>/<fa の名前>/ に写す:
-//   - data/res/ の下（map 以外）と、名前に text・msg を含むフォルダ（大事なフォルダから先に。全部で 96MB まで）
-//   - マップのフォルダの敵の表・宝箱の表（<マップ>_enc… / <マップ>_tbox…）。<マップ>.pck の中にあるものも取り出す
+// テスト: 名前の表を書き出す（日本語化のためのファイルを取る。押した時だけ SD に書く）。どのゲームでも動く
+// RomFS（本体・更新データ）のルートにある fa を全部開き、text_dump/<base|update>/<fa の名前>/ に写す:
+//   - 文字の表（data/res/text/ とその下）
+//   - 名前の番号を持つ表（data/res/ の character・battle・skill・item・hackslash）
 // RomFS のルートの一覧は romfs.txt、全部のフォルダは folders.txt、写したファイルは list.txt
 namespace {
 struct DumpState {
@@ -1516,7 +1517,7 @@ struct DumpState {
     u64 bytes = 0;
     std::string madeDir;   // 最後に作ったフォルダ（同じフォルダのファイルが続くので、作るのはフォルダが変わった時だけ）
 };
-constexpr u64 kDumpTotal = 96ull << 20;
+constexpr u64 kDumpTotal = 64ull << 20;
 constexpr u32 kDumpFile = 8u << 20;
 
 // SD に書く（read(位置, 先, 大きさ)）。失敗したら消す
@@ -1551,20 +1552,15 @@ bool DumpWrite(DumpState &st, const std::string &dir, const std::string &name, u
     return true;
 }
 
-// 写すフォルダの順番（小さいほど先）。-1 = 写さない。map = マップのフォルダ（data/res/map/<名前>/）
-int DumpPriority(const std::string &d, bool &map) {
-    map = false;
-    const std::string mapRoot = "data/res/map/";
-    if (d.compare(0, mapRoot.size(), mapRoot) == 0) {
-        const std::string rest = d.substr(mapRoot.size());
-        map = !rest.empty() && rest.find('/') == rest.size() - 1;   // 1 段下だけ
-        return map ? 3 : -1;
-    }
-    static const char *const kFirst[] = {"character", "battle", "skill", "item", "shop", "capsule", "legend", "hackslash"};
-    for (const char *f : kFirst) if (d == std::string("data/res/") + f + "/") return 0;
-    if (d.find("text") != std::string::npos || d.find("msg") != std::string::npos) return 1;
-    if (d.compare(0, 9, "data/res/") == 0) return 2;
-    return -1;
+// 日本語化に要るフォルダか（文字の表と、名前の番号を持つ表）
+bool DumpWanted(const std::string &d) {
+    const std::string res = "data/res/";
+    if (d.compare(0, res.size(), res) != 0) return false;
+    const std::string rest = d.substr(res.size());
+    if (rest.compare(0, 5, "text/") == 0) return true;   // 下のフォルダ（text/menu/ など）も
+    static const char *const kTables[] = {"character/", "battle/", "skill/", "item/", "hackslash/"};
+    for (const char *t : kTables) if (rest == t) return true;
+    return false;
 }
 
 // SD の一時ファイル（fa の表を展開して置く）。後ろに足して読み直す。消すのはこのオブジェクトが消える時
@@ -1653,44 +1649,18 @@ bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::strin
             return false;
         }, nullptr, error)) { error = label + ": " + error; return false; }
 
-    // 大事なフォルダから順に写す（全部で 96MB まで）
-    auto line = [&](const std::string &path, u32 fsize, bool ok) {
-        const std::string l = Utils::Format("%s/%s\t%lu\t%s\n", label.c_str(), path.c_str(), (unsigned long)fsize, ok ? "copied" : "-");
-        st.list->Write(l.data(), l.size());
-    };
-    for (int p = 0; p < 4; p++) {
-        const bool mapPass = p == 3;
-        st.prog->Step(label + (mapPass ? " のマップを写しています" : Utils::Format(" を写しています（%d/3）", p + 1)));
-        size_t done = 0;
-        const bool ok = w.ForEach([&](const std::string &d) { bool map = false; return DumpPriority(d, map) == p; },
-            [&](const std::string &d, const std::string &n, uint32_t i, uint32_t fsize) {
-                st.prog->Files(done++, w.FileCount(), label + "/" + d + n);
-                const std::string outDir = st.root + "/" + label + "/" + d.substr(0, d.size() - 1);
-                auto rd = [&](u32 pos, void *buf, u32 k) { return w.ReadRange(i, pos, buf, k); };
-                if (!mapPass) {
-                    line(d + n, fsize, DumpWrite(st, outDir, n, fsize, rd));
-                    return true;
-                }
-                // マップ: 敵の表・宝箱の表だけ。<マップ>.pck は中を見る
-                const std::string m = d.substr(13, d.size() - 14);
-                auto wanted = [&](const std::string &x) { return x.compare(0, m.size() + 4, m + "_enc") == 0 || x.compare(0, m.size() + 5, m + "_tbox") == 0; };
-                if (wanted(n)) {
-                    line(d + n, fsize, DumpWrite(st, outDir, n, fsize, rd));
-                } else if (n == m + ".pck") {
-                    const bool okp = rnd::XpckList([&](size_t o, void *buf, size_t k) { return w.ReadRange(i, o, buf, k); }, fsize,
-                        [&](const std::string &inner, const rnd::XpckEntry &e) {
-                            if (!wanted(inner)) return true;
-                            const bool wr = e.offset != SIZE_MAX &&
-                                            DumpWrite(st, outDir + "/" + n, inner, u32(e.size), [&](u32 pos, void *buf, u32 k) { return w.ReadRange(i, e.offset + pos, buf, k); });
-                            line(d + n + "/" + inner, u32(e.size), wr);
-                            return true;
-                        });
-                    if (!okp) { const std::string l = label + "/" + d + n + "\tpck を読めません\n"; st.list->Write(l.data(), l.size()); }
-                }
-                return true;
-            }, error);
-        if (!ok) { error = label + ": " + error; return false; }
-    }
+    // 日本語化に要るフォルダだけを写す
+    st.prog->Step(label + " を写しています");
+    size_t done = 0;
+    const bool ok = w.ForEach(DumpWanted, [&](const std::string &d, const std::string &n, uint32_t i, uint32_t fsize) {
+            st.prog->Files(done++, 0, label + "/" + d + n);
+            const std::string outDir = st.root + "/" + label + "/" + d.substr(0, d.size() - 1);
+            const bool wr = DumpWrite(st, outDir, n, fsize, [&](u32 pos, void *buf, u32 k) { return w.ReadRange(i, pos, buf, k); });
+            const std::string l = Utils::Format("%s/%s%s\t%lu\t%s\n", label.c_str(), d.c_str(), n.c_str(), (unsigned long)fsize, wr ? "copied" : "-");
+            st.list->Write(l.data(), l.size());
+            return true;
+        }, error);
+    if (!ok) { error = label + ": " + error; return false; }
     return true;
 }
 } // namespace
@@ -1698,7 +1668,7 @@ bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::strin
 void DumpTextEntry(MenuEntry *) {
     const std::string root = PluginDir() + "/text_dump";
     if (!(MessageBox("名前の表を書き出す",
-                     "解析のため、ゲームの fa から表のファイルを\n" + root + "/\nに写します（数十 MB・時間がかかります）。\nよろしいですか？",
+                     "日本語化のため、ゲームの fa から文字の表と\n名前の番号を持つ表を\n" + root + "/\nに写します。よろしいですか？",
                      DialogType::DialogYesNo))()) return;
     std::string text, error;
     {
