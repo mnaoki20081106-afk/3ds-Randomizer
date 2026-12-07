@@ -219,26 +219,6 @@ int main(int, char **argv) {
         CHECK(big.Size() == Learning::kMax);
     }
 
-    // ネット変換
-    {
-        CHECK(NetQuery(u("あい")) == "www.google.com/transliterate?langpair=ja-Hira%7Cja&text=%E3%81%82%E3%81%84");
-        CHECK(NetQuery(u("アイ")) == NetQuery(u("あい")));
-        std::vector<std::vector<U32>> seg;
-        CHECK(ParseNet("[[\"おろち\",[\"オロチ\",\"大蛇\",\"おろち\"]],[\"だいすき\",[\"大好き\",\"だいすき\",\"ダイスキ\"]]]", seg));
-        CHECK(seg.size() == 2 && seg[0][1] == u("大蛇") && seg[1][0] == u("大好き"));
-        std::vector<U32> s = NetSentences(seg, 10);
-        CHECK(s.size() == 5 && s[0] == u("オロチ大好き") && s[1] == u("大蛇大好き") && s[2] == u("オロチだいすき") && s[3] == u("おろち大好き") && s[4] == u("オロチダイスキ"));
-        CHECK(NetSentences(seg, 2).size() == 2);
-        // 空白・\u・\" ・サロゲート
-        CHECK(ParseNet(" [ [ \"a\" , [ \"\\u5927\\u86c7\" , \"x\\\"y\" , \"\\ud842\\udfb7\" ] ] ] \n", seg));
-        CHECK(seg.size() == 1 && seg[0][0] == u("大蛇") && seg[0][1] == u("x\"y") && seg[0][2] == u("𠮷"));
-        // 候補が空なら、よみをそのまま
-        CHECK(ParseNet("[[\"あ\",[]]]", seg) && seg[0][0] == u("あ"));
-        for (const char *bad : {"", "[]", "[", "[[\"a\"]]", "[[\"a\",[\"b\"]]", "[[\"a\",[\"b\"]]] x", "<html>error</html>", "[[1,[\"b\"]]]",
-                                "[[\"a\",[\"b\\u12\"]]]", "[[\"a\",[\"b"}) {
-            if (ParseNet(bad, seg)) { std::printf("NG ParseNet accepted: %s\n", bad); return 1; }
-        }
-    }
     std::printf("OK jpime\n");
     return 0;
 }

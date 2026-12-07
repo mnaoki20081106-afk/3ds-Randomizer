@@ -1,5 +1,5 @@
 // 日本語キーボード（CTRPF の文字入力 = QWERTY レイアウトを置き換える。AR コードの名前・メモなど、CTRPF の文字入力は全部これになる）
-// Snackworld.3gx の JpKeyboard を元に作り直した（50 音の並び・打つたびに出る候補・候補の一覧・学習・ネット変換・長押しで濁点など）
+// Snackworld.3gx の JpKeyboard を元に作り直した（50 音の並び・打つたびに出る候補・候補の一覧・学習・長押しで濁点など）
 //
 // ボタン
 //   十字キー + A : キーを選んで押す（上の段より上へ行くと候補の欄）
@@ -16,7 +16,6 @@
 //   候補を決めた直後の「消す」: 決める前のかなに戻る
 //   印付きの候補を長押し: 覚えたのを消す
 //   かなを長押し: 濁点・半濁点・小さい字を選ぶ（指をずらして離す）
-//   Net : ネット変換（Wi-Fi。打ったかなを Google の変換に送る）
 #include "CTRPluginFrameworkImpl/Menu/KeyboardImpl.hpp"
 #include "CTRPluginFrameworkImpl/Preferences.hpp"
 #include "CTRPluginFrameworkImpl/System/SystemImpl.hpp"
@@ -28,7 +27,6 @@
 #include "CTRPluginFramework/Utils/Utils.hpp"
 
 #include "JpIme.hpp"
-#include "JpNet.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -47,7 +45,6 @@ namespace CTRPluginFramework
             A_DAKUTEN,
             A_HANDAKUTEN,
             A_SMALL,
-            A_NET,
             A_CAPS,
             A_TAB,      // value = タブ番号
             A_LEFT,
@@ -69,7 +66,7 @@ namespace CTRPluginFramework
         const char *const kKana[5][12] = {
             {"わ", "ら", "や", "ま", "は", "な", "た", "さ", "か", "あ", "BS", ""},
             {"を", "り", "ゆ", "み", "ひ", "に", "ち", "し", "き", "い", "゛", "゜"},
-            {"ん", "る", "よ", "む", "ふ", "ぬ", "つ", "す", "く", "う", "小", "NET"},
+            {"ん", "る", "よ", "む", "ふ", "ぬ", "つ", "す", "く", "う", "小", "！"},
             {"ー", "れ", "「", "め", "へ", "ね", "て", "せ", "け", "え", "、", "。"},
             {"～", "ろ", "」", "も", "ほ", "の", "と", "そ", "こ", "お", "／", "？"},
         };
@@ -103,7 +100,7 @@ namespace CTRPluginFramework
         // 色（青い画面）
         const Color kBg(14, 22, 46), kKey(30, 44, 88), kKeyOn(60, 112, 224), kKeyEdge(70, 90, 140);
         const Color kInputBg(6, 10, 24), kCandBg(20, 30, 62), kCandBox(38, 54, 104), kCandSel(60, 112, 224);
-        const Color kText(235, 240, 255), kSub(150, 168, 210), kFocus(255, 210, 60), kMark(255, 140, 60), kNetText(130, 220, 255);
+        const Color kText(235, 240, 255), kSub(150, 168, 210), kFocus(255, 210, 60), kMark(255, 140, 60);
         const Color kPreBg(40, 56, 100);
 
         const char *const kLearnFile = "jp-learn.txt";
@@ -352,7 +349,6 @@ namespace CTRPluginFramework
                     else if (label == "゛") k.action = A_DAKUTEN;
                     else if (label == "゜") k.action = A_HANDAKUTEN;
                     else if (label == "小") k.action = A_SMALL;
-                    else if (label == "NET") { k.action = A_NET; label = "Net"; }
                     else if (label == "CAPS") { k.action = A_CAPS; label = "Aa"; }
                     else if (label == "空") k.text = "　";
                     else
@@ -555,42 +551,6 @@ namespace CTRPluginFramework
             _BuildKeys();
         }
 
-        void _Net(void)
-        {
-            if (_preLen == 0)
-            {
-                _Status("かなを打ってから Net を押してください", true);
-                return;
-            }
-            _Status("ネット変換中…");
-            _Render();   // 待っている間も「変換中」が見えるように
-            std::vector<U32> words;
-            std::string error;
-            if (!JpNet::Convert(_Pre(), words, error))
-            {
-                _Status("ネット変換: " + error, true);
-                return;
-            }
-            // ネットの候補を先頭に（同じ字があれば前に出す）
-            std::vector<Cand> merged;
-            for (const U32 &w : words)
-            {
-                Cand c;
-                c.text = w;
-                c.net = true;
-                c.learned = _learn.Has(w);
-                merged.push_back(c);
-            }
-            for (const Cand &c : _cands)
-                if (std::find(words.begin(), words.end(), c.text) == words.end())
-                    merged.push_back(c);
-            _cands = merged;
-            _candFocus = 0;
-            _candScroll = 0;
-            _LayoutList();
-            _Status(Utils::Format("ネット変換: 候補 %u 個", static_cast<unsigned>(words.size())));
-        }
-
         void _DoKey(const JKey &k)
         {
             switch (k.action)
@@ -600,7 +560,6 @@ namespace CTRPluginFramework
             case A_DAKUTEN:    _ModifyPrev(JpIme::ToggleDakuten); break;
             case A_HANDAKUTEN: _ModifyPrev(JpIme::ToggleHandakuten); break;
             case A_SMALL:      _ModifyPrev(JpIme::ToggleSmall); break;
-            case A_NET:        _Net(); break;
             case A_CAPS:       _caps = !_caps; _BuildKeys(); break;
             case A_TAB:        _SetTab(k.value); break;
             case A_LEFT:       _MoveCursor(-1); break;
@@ -878,8 +837,7 @@ namespace CTRPluginFramework
                        "↓ : 候補の一覧（↑ で閉じる）\n"
                        "決めた直後の「消す」: かなに戻る\n"
                        "印の付いた候補を長押し : 覚えたのを消す\n"
-                       "かなを長押し : ゛ ゜ 小さい字を選ぶ\n"
-                       "Net : ネット変換（Wi-Fi）")();
+                       "かなを長押し : ゛ ゜ 小さい字を選ぶ")();
         }
 
         // ------------------------------------------------------------------
@@ -1267,7 +1225,7 @@ namespace CTRPluginFramework
         void _DrawCand(const Cand &c, const IntRect &r, bool sel)
         {
             Renderer::DrawRect(r, sel ? kCandSel : kCandBox);
-            DrawCentered(JpIme::Encode(c.text), r, c.net ? kNetText : kText);
+            DrawCentered(JpIme::Encode(c.text), r, kText);
             if (c.learned)   // 覚えた候補の印（右上の点）
                 Renderer::DrawRect(IntRect(r.leftTop.x + r.size.x - 4, r.leftTop.y + 1, 3, 3), kMark);
         }

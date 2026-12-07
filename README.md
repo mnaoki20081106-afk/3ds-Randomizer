@@ -28,7 +28,6 @@ CTRPF の文字入力（保存の名前、Action Replay のコードの名前・
 - 50 音のかな・カナ・英数・記号（SELECT か下の段で切り替え）。かなを打つと上の欄に変換の候補が出て、タッチで決まります。↓ で候補の一覧
 - 選んだ候補は覚えて、次から先に出します（印付き。長押しで消せる。`jp-learn.txt`）
 - 決めた直後の「消す」で、決める前のかなに戻ります。かなを長押しすると ゛ ゜ 小さい字を選べます
-- Net: ネット変換（Wi-Fi）。打ったかなを Google の変換（CGI API for Japanese Input）に送り、文全体の候補をもらいます
 - ボタン: 十字キー + A でキー、B でやめる、X で 1 文字消す、Y で全部消す、L/R でカーソル、START で説明
 - 変換辞書は `kanji-list.txt`（3gx と同じ場所）。「3gxを更新」で一緒に入ります。Mozc のオープンソース辞書から `dict/mkdict.py` で作っています（ライセンスは `THIRD_PARTY_mozc_dictionary_LICENSE`）
 - 元は Snackworld.3gx の日本語キーボード（`ctrpf/source/JpKeyboard.cpp`・`JpIme.cpp`）。CTRPF の `KeyboardImpl.cpp`（0.7.4）を同梱し、文字入力だけを差し替えています

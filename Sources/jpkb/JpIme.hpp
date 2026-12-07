@@ -1,6 +1,6 @@
 // 日本語入力の中身（3DS に依存しない部分。PC でテストする: tests/jpime_test.cpp）
-//   かな・カナの変換、kanji-list.txt の検索（完全一致・前方一致）、学習、ローマ字、ネット変換の返事の読み取り
-// Snackworld.3gx の JpIme を元に、学習・予測・ローマ字・ネット変換を足した
+//   かな・カナの変換、kanji-list.txt の検索（完全一致・前方一致）、学習、ローマ字
+// Snackworld.3gx の JpIme を元に、学習・予測・ローマ字を足した
 #pragma once
 
 #include <string>
@@ -96,7 +96,6 @@ private:
 struct Cand {
     U32 text;
     bool learned = false;   // 学習した語（長押しで消せる）
-    bool net = false;       // ネット変換の結果
 };
 
 // 変換候補の一覧を作る（typed: 打ったかな。カタカナが混じってもよい）
@@ -108,11 +107,4 @@ struct Cand {
 // 同じ字の候補は 1 つだけ
 std::vector<Cand> Candidates(Reader *dict, const Learning *learn, const U32 &typed);
 
-// ネット変換（Google の CGI API for Japanese Input）
-// リクエストの URL（https / http は呼ぶ側で付ける）。よみはひらがなにして送る
-std::string NetQuery(const U32 &typed);
-// 返事 [["よみ",["候補",...]], ...] を読む。区切りごとの候補
-bool ParseNet(const std::string &json, std::vector<std::vector<U32>> &segments);
-// 区切りの候補から、文全体の候補を作る（全部 1 番目 → 1 か所ずつ 2 番目以降に変えたもの）
-std::vector<U32> NetSentences(const std::vector<std::vector<U32>> &segments, size_t max);
 } // namespace JpIme
