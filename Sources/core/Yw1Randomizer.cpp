@@ -222,7 +222,8 @@ void Yw1Randomizer::ApplyYokai(Yokai &y) {
     p.vals[pAttack] = y.attack;
     p.vals[pTechnique] = y.technique;
     p.vals[pInspirit] = y.inspirit;
-    for (int a = 0; a < 6; a++) p.SetF(pAttr + a, y.attr[a]);
+    // 日本版は属性ダメージの欄が妖怪ごとに整数（0・1・3）か小数。0.5 などを整数の欄に書くと 0 になるので、欄の種類を合わせる
+    for (int a = 0; a < 6; a++) p.SetNum(pAttr + a, y.attr[a]);
     p.vals[pSoultimate] = y.soultimate;
     p.vals[pScout] = y.scoutableId;
     p.vals[pSkill] = y.skill;
@@ -292,10 +293,10 @@ void Yw1Randomizer::RandomizeYokai() {
             // 行動の割合が全部 0 の妖怪を直す（元のまま、いつも）
             if (p.F(pAttackPct) == 0 && p.F(pTechniquePct) == 0 && p.F(pInspiritPct) == 0 && p.F(pGuardPct) == 0 && _t.actionsCount) {
                 const ykw::Action &a = _t.actions[_rng.Next(int(_t.actionsCount))];
-                p.SetF(pAttackPct, a.attack);
-                p.SetF(pTechniquePct, a.technique);
-                p.SetF(pInspiritPct, a.inspirit);
-                p.SetF(pGuardPct, a.guard);
+                p.SetNum(pAttackPct, a.attack);   // 日本版は整数の欄（値も整数）
+                p.SetNum(pTechniquePct, a.technique);
+                p.SetNum(pInspiritPct, a.inspirit);
+                p.SetNum(pGuardPct, a.guard);
             }
             if (_opt.tribe != Mode::Unchanged) {
                 int t;

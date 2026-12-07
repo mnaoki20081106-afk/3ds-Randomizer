@@ -22,6 +22,8 @@ public:
         // 種類は変えない（小数の欄に整数を入れる時も、小数のビットで書く）
         void SetI(size_t i, int v);
         void SetF(size_t i, float v);
+        // 欄の種類ごと書く: 整数の欄に整数で書けない値（0.5 など）を書く時は、欄を小数にする（初代の chara_param は妖怪ごとに整数・小数が混ざる）
+        void SetNum(size_t i, float v);
         // 値は元の種類のまま読む（小数の欄は小数→整数に丸めない。そのままのビット）
         uint32_t Raw(size_t i) const { return i < vals.size() ? vals[i] : 0; }
     };

@@ -127,7 +127,11 @@ int main(int, char **argv) {
         if (off >= 0) { CHECK(usedOffsets.insert(off).second); CHECK(pids.count(param.ents[evo[off]].vals[1])); CHECK(param.ents[evo[off]].I(0) >= 1 && param.ents[evo[off]].I(0) <= 99); }
         const int tribe = p.I(2);
         CHECK(tribe >= 0 && tribe <= 9);
-        for (int a = 18; a < 24; a++) CHECK(param.ents[i].types[a] == 2 && p.F(a) > 0.f && p.F(a) < 2.5f);   // 属性は小数のまま
+        for (int a = 18; a < 24; a++) {
+            // 属性: 0.1〜2.2。整数で書けない値（0.5 など）は欄が小数になっている（整数の欄に書くと 0 になる）
+            CHECK(p.F(a) > 0.05f && p.F(a) < 2.5f);
+            if (p.F(a) != float(int(p.F(a)))) CHECK(param.ents[i].types[a] == 2);
+        }
         if (p.vals[0] == 0x10002u) CHECK(p.vals[31] == 0x3FFFFu);   // 大事なもののドロップは変えない
         if (p.vals[0] == 0x10003u) CHECK(p.F(10) + p.F(12) + p.F(14) + p.F(16) > 0.f);   // 行動の割合が全部 0 だったのを直す
         if (p.vals[0] == 0x10000u + 12) CHECK(p.vals[27] == 0x13345632u);   // 元のレジェンドは仲間にできる

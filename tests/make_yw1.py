@@ -47,10 +47,10 @@ for i in range(N):
     scout = 0 if i in (12, 13, 14) else 0x1234
     tribe = 9 if i == 14 else 1 + i % 8
     show = 0 if i == 15 else 1
-    pct = [0.0, 0.0, 0.0, 0.0] if i == 3 else [50.0, 20.0, 20.0, 10.0]
+    pct = [0, 0, 0, 0] if i == 3 else [50, 20, 20, 10]   # 日本版は整数の欄
     v = [pid[i], bid[i], tribe, 30 + i, 20, 21, 22, 23, 0,
          0xA1, pct[0], 0xA2, pct[1], 0xA3, pct[2], 0xA4, pct[3], 0,
-         1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+         1, 1, 1, 1, 0.5 if i % 2 else 1, 1,   # 日本版と同じく、整数で書ける値は整数の欄（0.5 は小数）
          0xA5, 0, 0, scout, 0xA6, 0 if i == 1 else 40, 0 if i == 1 else 60,
          ITEM[0] if i != 2 else KEY, 10, 0, 5, 0, 0, 1, 2, 3, 4, 5, 2, 0, 0, 0, 0, 0,
          0 if i == 4 else (1 if i == 6 else -1), i, show]

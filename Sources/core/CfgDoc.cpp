@@ -38,6 +38,14 @@ void CfgDoc::Ent::SetF(size_t i, float v) {
     std::memcpy(&vals[i], &v, 4);
 }
 
+void CfgDoc::Ent::SetNum(size_t i, float v) {
+    if (i >= vals.size()) return;
+    // 整数の欄に整数で書ける値なら整数のまま。そうでなければ欄の種類を小数にする（大きさは変わらない）
+    if (types[i] != 2 && v == float(int32_t(v))) { vals[i] = uint32_t(int32_t(v)); return; }
+    types[i] = 2;
+    std::memcpy(&vals[i], &v, 4);
+}
+
 bool CfgDoc::Parse(const Bytes &d, std::string &error) {
     ents.clear();
     if (d.size() < 16) { error = "cfg.bin が短すぎます"; return false; }
