@@ -1514,6 +1514,7 @@ struct DumpState {
     SdSink *list, *folders;
     unsigned files = 0, skipped = 0, already = 0;
     u64 bytes = 0;
+    std::string madeDir;   // 最後に作ったフォルダ（同じフォルダのファイルが続くので、作るのはフォルダが変わった時だけ）
 };
 constexpr u64 kDumpTotal = 96ull << 20;
 constexpr u32 kDumpFile = 8u << 20;
@@ -1523,9 +1524,16 @@ bool DumpWrite(DumpState &st, const std::string &dir, const std::string &name, u
     if (size > kDumpFile || st.bytes + size > kDumpTotal) { st.skipped++; return false; }
     const std::string path = dir + "/" + name;
     // 前回書き出して、同じ大きさであるものは書き直さない（途中で止まったファイルは大きさが足りないので書き直す）
-    if (SdFileSize(path) == s64(size)) { st.already++; st.bytes += size; return true; }
-    SdMakeDirs(dir);
-    SdDelete(path);
+    const s64 have = SdFileSize(path);
+    if (have == s64(size)) { st.already++; st.bytes += size; return true; }
+    if (have >= 0) SdDelete(path);
+    else if (st.madeDir != dir) {
+        // 親（text_dump/<base|update>/<fa の名前>）はできているので、その下だけ作る
+        const size_t keep = dir.compare(0, st.root.size(), st.root) == 0 ? st.root.size() : 0;
+        for (size_t p = keep + 1; p <= dir.size(); p++)
+            if (p == dir.size() || dir[p] == '/') FSUSER_CreateDirectory(g_sdmc, fsMakePath(PATH_ASCII, dir.substr(0, p).c_str()), 0);
+        st.madeDir = dir;
+    }
     Handle h;
     if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { st.skipped++; return false; }
     static u8 buf[32 * 1024];

@@ -60,8 +60,9 @@ static int SameAsFull(const char *path, const std::vector<std::string> &keep, bo
 // 表をメモリに置かずに見る（一時ファイルに書いて読み直す）。大きなメモリを 1 回も頼まない。結果は Arc0 と同じ
 struct MemTemp : TempFile {
     Bytes b;
+    size_t reads = 0;
     bool Append(const void *p, size_t n) override { b.insert(b.end(), (const uint8_t *)p, (const uint8_t *)p + n); return true; }
-    bool Read(uint64_t o, void *p, size_t n) override { if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
+    bool Read(uint64_t o, void *p, size_t n) override { reads++; if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
     uint64_t Size() override { return b.size(); }
 };
 static int WalkSame(const char *path) {
@@ -77,6 +78,14 @@ static int WalkSame(const char *path) {
     CHECK(err.empty());
     MemCheck() = nullptr;
     CHECK(asked == 0);   // zlib の表も含め、大きなメモリを 1 回も頼まない
+    // フォルダ名だけを全部見る 1 周（folders.txt）: 名前表を先頭から順に読むので、一時ファイルを読む回数は 名前表 / 16KB + 1 くらい
+    {
+        n.reads = d.reads = 0;
+        size_t dirs = 0;
+        CHECK(w.ForEach([&](const std::string &) { dirs++; return false; }, nullptr, err));
+        CHECK(dirs > 0);
+        if (n.reads > n.b.size() / (16 * 1024) + 2 || d.reads != 0) { std::printf("NG 名前表を読む回数 %zu（%zu バイト）・フォルダ表 %zu\n", n.reads, n.b.size(), d.reads); return 1; }
+    }
     Arc0 a;
     std::vector<std::string> all;
     {

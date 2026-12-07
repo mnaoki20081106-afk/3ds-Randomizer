@@ -1,6 +1,8 @@
 #include "Arc0Walk.hpp"
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
+#include <new>
 #include "Level5Compress.hpp"
 
 namespace rnd {
@@ -24,20 +26,26 @@ bool Unpack(Source &fa, uint64_t off, uint64_t size, TempFile &out, uint64_t wan
     return true;
 }
 
-// 一時ファイルを 4KB ずつ覚えて読む
+// 一時ファイルを 16KB ずつ覚えて読む（取れなければ 4KB）
 struct Reader {
     TempFile &f;
     uint64_t size;
-    Bytes buf;
+    uint8_t *buf;
+    size_t cap;
     uint64_t at = 0;
     size_t len = 0;
-    explicit Reader(TempFile &t) : f(t), size(t.Size()), buf(4096) {}
+    explicit Reader(TempFile &t) : f(t), size(t.Size()), buf(new (std::nothrow) uint8_t[16 * 1024]), cap(16 * 1024) {
+        if (!buf) { buf = new (std::nothrow) uint8_t[4096]; cap = buf ? 4096 : 0; }
+    }
+    ~Reader() { delete[] buf; }
+    Reader(const Reader &) = delete;
+    Reader &operator=(const Reader &) = delete;
     bool Get(uint64_t pos, uint8_t &b) {
-        if (pos >= size) return false;
+        if (pos >= size || !buf) return false;
         if (pos < at || pos >= at + len) {
             at = pos & ~uint64_t(15);
-            len = size_t(size - at < buf.size() ? size - at : buf.size());
-            if (!f.Read(at, buf.data(), len)) { len = 0; return false; }
+            len = size_t(size - at < cap ? size - at : cap);
+            if (!f.Read(at, buf, len)) { len = 0; return false; }
         }
         b = buf[size_t(pos - at)];
         return true;
@@ -80,19 +88,66 @@ bool Arc0Walk::Open(Source &fa, TempFile &dirs, TempFile &files, TempFile &names
     if (!Unpack(fa, dirOff, hashOff - dirOff, dirs, uint64_t(_dirCount) * 20, "フォルダ表", error)) return false;
     if (!Unpack(fa, fileOff, nameOff - fileOff, files, uint64_t(_fileCount) * 16, "ファイル表", error)) return false;
     if (!Unpack(fa, nameOff, _dataOffset - nameOff, names, UINT64_MAX, "名前表", error)) return false;
+    LoadDirs();
     return true;
+}
+
+Arc0Walk::~Arc0Walk() { FreeDirs(); }
+
+void Arc0Walk::FreeDirs() {
+    for (DirRec *c : _chunks) delete[] c;
+    std::vector<DirRec *>().swap(_chunks);
+    delete[] _order;
+    _order = nullptr;
+}
+
+// フォルダ表を手元に読み、名前の位置の順に並べる。メモリが取れなければ何もしない（表の順に一時ファイルから読む）
+void Arc0Walk::LoadDirs() {
+    FreeDirs();
+    if (_dirCount <= 0) return;
+    const int chunks = (_dirCount + kPerChunk - 1) / kPerChunk;
+    _chunks.reserve(chunks);
+    if (_chunks.capacity() < size_t(chunks)) return;
+    for (int c = 0; c < chunks; c++) {
+        DirRec *p = new (std::nothrow) DirRec[kPerChunk];
+        if (!p) { FreeDirs(); return; }
+        _chunks.push_back(p);
+    }
+    _order = new (std::nothrow) uint16_t[_dirCount];
+    if (!_order) { FreeDirs(); return; }
+    Reader d(*_dirs);
+    for (int di = 0; di < _dirCount; di++) {
+        uint8_t e[20];
+        if (!d.Block(uint64_t(di) * 20, e, 20)) { FreeDirs(); return; }
+        _chunks[di / kPerChunk][di % kPerChunk] = {RdU16(e + 8), int16_t(RdU16(e + 10)), RdI32(e + 12), RdI32(e + 16)};
+        _order[di] = uint16_t(di);
+    }
+    // フォルダ名とファイル名のうち前にある方の位置（Arc0::ScanNames と同じ）。名前の無いものは後ろ
+    auto key = [&](uint16_t di) {
+        const DirRec &r = _chunks[di / kPerChunk][di % kPerChunk];
+        const uint64_t a = r.dirNameStart < 0 ? UINT64_MAX : uint64_t(r.dirNameStart);
+        const uint64_t b = r.fileNameStart < 0 ? UINT64_MAX : uint64_t(r.fileNameStart);
+        return a < b ? a : b;
+    };
+    std::stable_sort(_order, _order + _dirCount, [&](uint16_t a, uint16_t b) { return key(a) < key(b); });
 }
 
 bool Arc0Walk::ForEach(const std::function<bool(const std::string &)> &wantDir,
                        const std::function<bool(const std::string &, const std::string &, uint32_t, uint32_t)> &file, std::string &error) {
     Reader d(*_dirs), f(*_files), n(*_names);
     std::string dir, name;
-    for (int di = 0; di < _dirCount; di++) {
-        uint8_t e[20];
-        if (!d.Block(uint64_t(di) * 20, e, 20)) { error = "フォルダ表を読めません"; return false; }
-        const uint16_t first = RdU16(e + 8);
-        const int16_t count = int16_t(RdU16(e + 10));
-        const int32_t fileNameStart = RdI32(e + 12), dirNameStart = RdI32(e + 16);
+    for (int oi = 0; oi < _dirCount; oi++) {
+        const int di = _order ? _order[oi] : oi;
+        DirRec r;
+        if (_order) r = _chunks[di / kPerChunk][di % kPerChunk];
+        else {
+            uint8_t e[20];
+            if (!d.Block(uint64_t(di) * 20, e, 20)) { error = "フォルダ表を読めません"; return false; }
+            r = {RdU16(e + 8), int16_t(RdU16(e + 10)), RdI32(e + 12), RdI32(e + 16)};
+        }
+        const uint16_t first = r.first;
+        const int16_t count = r.count;
+        const int32_t fileNameStart = r.fileNameStart, dirNameStart = r.dirNameStart;
         if (!n.Str(dirNameStart, dir)) continue;   // 名前の無いフォルダは見ない
         if (!wantDir(dir)) continue;
         for (int k = 0; k < count; k++) {

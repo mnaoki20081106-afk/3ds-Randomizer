@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 #include "Bytes.hpp"
 #include "Stream.hpp"
 
@@ -24,7 +25,8 @@ public:
     bool Open(Source &fa, TempFile &dirs, TempFile &files, TempFile &names, std::string &error);
     int DirCount() const { return _dirCount; }
     uint32_t FileCount() const { return _fileCount; }
-    // フォルダを表の順に。wantDir(フォルダ名) が true のフォルダだけ、file(フォルダ名, ファイル名, ファイル番号, 大きさ) を呼ぶ。
+    ~Arc0Walk();
+    // フォルダを名前表の並び順に（名前を先頭から順に読めるので SD を読む回数が少ない。メモリが無い時は表の順）。wantDir(フォルダ名) が true のフォルダだけ、file(フォルダ名, ファイル名, ファイル番号, 大きさ) を呼ぶ。
     // file が false を返したら止める。フォルダ名は "data/res/map/" の形
     bool ForEach(const std::function<bool(const std::string &)> &wantDir,
                  const std::function<bool(const std::string &, const std::string &, uint32_t, uint32_t)> &file, std::string &error);
@@ -32,6 +34,18 @@ public:
     bool ReadRange(uint32_t index, uint64_t offset, void *buf, size_t size);
 
 private:
+    // フォルダ表を手元に持つ（1 フォルダ 12 バイト。細切れのメモリでも取れるよう 1024 個ずつ）
+    struct DirRec {
+        uint16_t first;
+        int16_t count;
+        int32_t fileNameStart, dirNameStart;
+    };
+    static constexpr int kPerChunk = 1024;
+    std::vector<DirRec *> _chunks;
+    uint16_t *_order = nullptr;   // 名前表の並び順。nullptr なら表の順に一時ファイルから読む
+    void LoadDirs();
+    void FreeDirs();
+
     Source *_fa = nullptr;
     TempFile *_dirs = nullptr, *_files = nullptr, *_names = nullptr;
     uint64_t _dataOffset = 0;
