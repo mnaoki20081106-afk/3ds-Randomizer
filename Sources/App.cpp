@@ -12,6 +12,7 @@
 #include "Arc0.hpp"
 #include "SaveSlot.hpp"
 #include "Search.hpp"
+#include "SearchScreen.hpp"
 #include "Reboot.hpp"
 #include "Ui.hpp"
 
@@ -1391,39 +1392,6 @@ struct IndexFile {
     }
 };
 
-template <class T> int Pick(const std::string &title, const std::vector<std::string> &labels, const std::vector<T> &values, T &value) {
-    Keyboard kb(title, labels);
-    for (size_t k = 0; k < values.size(); k++)
-        if (values[k] == value) { kb.ChangeSelectedEntry(int(k)); break; }   // 今の値を選んだ状態で開く
-    int i = kb.Open();
-    if (i >= 0 && size_t(i) < values.size()) value = values[i];
-    return i;
-}
-
-void ShowResults(rnd::IndexReader &ir, const rnd::Query &q) {
-    // 当てはまる行の位置と一覧の文字だけを持つ（詳しい中身は選んだ時に読み直す）
-    std::vector<uint64_t> hits;
-    std::vector<std::string> labels;
-    std::vector<std::string> names;
-    if (!ir.ForEach([&](const rnd::YokaiInfo &y, uint64_t at) {
-            if (rnd::Matches(y, q)) { hits.push_back(at); labels.push_back(rnd::Summary(y)); names.push_back(y.name); }
-            return true;
-        })) {
-        MessageBox("検索", "検索用ファイルを読めませんでした。もう一度検索を開くと確かめ直します")();
-        return;
-    }
-    if (hits.empty()) { MessageBox("検索", "当てはまる妖怪はいません\n" + rnd::Describe(q))(); return; }
-    int sel = 0;
-    for (;;) {
-        Keyboard kb(Utils::Format("検索の結果: %u 体\n", (unsigned)hits.size()) + rnd::Describe(q), labels);
-        kb.ChangeSelectedEntry(sel);
-        sel = kb.Open();
-        if (sel < 0) return;
-        rnd::YokaiInfo y;
-        if (ir.ReadAt(hits[sel], y)) MessageBox(y.name, rnd::Detail(y))();
-        else MessageBox(names[sel], "読めませんでした")();
-    }
-}
 } // namespace
 
 void SearchEntry() {
@@ -1458,67 +1426,7 @@ void SearchEntry() {
     size_t total = 0;
     ir.ForEach([&](const rnd::YokaiInfo &, uint64_t) { total++; return true; });
 
-    rnd::Query q;
-    // ほかの条件はそのままで、その項目の値ごとに何体いるか（0 体の値は出さない）
-    auto counts = [&](const std::function<void(rnd::Query &)> &clear, const std::function<std::string(const rnd::YokaiInfo &)> &key) {
-        rnd::Query q2 = q;
-        clear(q2);
-        std::map<std::string, int> m;
-        ir.ForEach([&](const rnd::YokaiInfo &y, uint64_t) { if (rnd::Matches(y, q2)) m[key(y)]++; return true; });
-        return m;
-    };
-    auto label = [](const std::string &name, int n) { return name + Utils::Format("（%d 体）", n); };
-    int sel = 0;
-    for (;;) {
-        size_t hits = 0;
-        ir.ForEach([&](const rnd::YokaiInfo &y, uint64_t) { if (rnd::Matches(y, q)) hits++; return true; });
-        auto any = [](bool set, const std::string &v) { return set ? v : std::string("どれでも"); };
-        std::vector<std::string> items = {
-            Utils::Format("結果を見る（%u 体）", (unsigned)hits),
-            "種族: " + any(q.tribe >= 0, q.tribe >= 0 ? rnd::TribeName(q.tribe) : ""),
-            "ランク: " + any(q.rank >= 0, std::string(1, rnd::RankLetter(q.rank))),
-            std::string("レアリティ: ") + rnd::RarityName(q.rarity),
-        };
-        for (int f = 0; f < int(rnd::Field::Count); f++)
-            items.push_back(std::string(rnd::FieldName(rnd::Field(f))) + ": " + any(!q.value[f].empty(), q.value[f]));
-        items.push_back("条件を全部消す");
-        Keyboard kb(Utils::Format("ランダム化の結果を検索（全部で %u 体）\n", (unsigned)total) + rnd::Describe(q), items);
-        kb.ChangeSelectedEntry(sel);
-        sel = kb.Open();
-        if (sel < 0) return;
-        const int firstField = 4, clearAll = firstField + int(rnd::Field::Count);
-        if (sel == 0) ShowResults(ir, q);
-        else if (sel == 1) {
-            auto m = counts([](rnd::Query &x) { x.tribe = -1; }, [](const rnd::YokaiInfo &y) { return std::to_string(y.tribe); });
-            std::vector<std::string> l = {"どれでも"};
-            std::vector<int> v = {-1};
-            for (int t = 1; t <= 8; t++) { l.push_back(label(rnd::TribeName(t), m[std::to_string(t)])); v.push_back(t); }
-            Pick("種族", l, v, q.tribe);
-        } else if (sel == 2) {
-            auto m = counts([](rnd::Query &x) { x.rank = -1; }, [](const rnd::YokaiInfo &y) { return std::to_string(y.rank); });
-            std::vector<std::string> l = {"どれでも"};
-            std::vector<int> v = {-1};
-            for (int k = 0; k < 6; k++) { l.push_back(label(std::string(1, rnd::RankLetter(k)), m[std::to_string(k)])); v.push_back(k); }   // E〜S
-            Pick("ランク", l, v, q.rank);
-        } else if (sel == 3) {
-            auto m = counts([](rnd::Query &x) { x.rarity = rnd::Rarity::Any; },
-                            [](const rnd::YokaiInfo &y) { return std::to_string(int(rnd::RarityOf(y))); });
-            std::vector<std::string> l = {"どれでも"};
-            std::vector<rnd::Rarity> v = {rnd::Rarity::Any};
-            for (rnd::Rarity r : {rnd::Rarity::Normal, rnd::Rarity::Rare, rnd::Rarity::Legend}) {
-                l.push_back(label(rnd::RarityName(r), m[std::to_string(int(r))]));
-                v.push_back(r);
-            }
-            Pick("レアリティ（ノーマル = レアでもレジェンドでもない）", l, v, q.rarity);
-        } else if (sel >= firstField && sel < clearAll) {
-            const int f = sel - firstField;
-            auto m = counts([f](rnd::Query &x) { x.value[f].clear(); },
-                            [f](const rnd::YokaiInfo &y) { return rnd::FieldValue(y, rnd::Field(f)); });
-            std::vector<std::string> l = {"どれでも"}, v = {""};
-            for (const auto &kv : m) { l.push_back(label(kv.first, kv.second)); v.push_back(kv.first); }   // 名前の順
-            Pick(std::string(rnd::FieldName(rnd::Field(f))) + "（今の条件で当てはまる妖怪がいるものだけ）", l, v, q.value[f]);
-        } else if (sel == clearAll) q = rnd::Query();
-    }
+    RunSearchScreen(ir, total);
 }
 
 void ApplyPendingFa() {
