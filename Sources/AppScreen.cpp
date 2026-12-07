@@ -27,7 +27,7 @@ struct State {
 
 void BuildRows(State &st) {
     st.rows.clear();
-    for (int i = 0; i < ItemCount(); i++) if (Items()[i].tab == st.tab) st.rows.push_back(i);
+    for (int i = 0; i < ItemCount(); i++) if (Items()[i].tab == st.tab && Shown(Items()[i])) st.rows.push_back(i);
     if (st.focus >= int(st.rows.size())) st.focus = int(st.rows.size()) - 1;
     if (st.focus < 0) st.focus = 0;
     if (st.focus < st.scroll) st.scroll = st.focus;
@@ -102,7 +102,7 @@ void DrawTop(const State &st) {
     if (!st.rows.empty()) {
         const Item &it = Items()[st.rows[st.focus]];
         top.Text(12, 42, it.label, pal::Accent);
-        const std::string help = it.help;
+        const std::string help = Help(it);
         int y = 64;
         for (size_t p = 0; p <= help.size() && y < 150;) {
             size_t e = help.find('\n', p);

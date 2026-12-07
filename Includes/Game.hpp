@@ -12,6 +12,7 @@ struct Info {
     u64 title;          // 本体のタイトル ID
     const char *name;   // 画面に出す名前
     bool randomizer;    // ランダム化に対応しているか（まだのゲームはテストの機能だけ）
+    const char *faName; // RomFS のルートにある、ランダム化する fa
 };
 
 const Info &Current();

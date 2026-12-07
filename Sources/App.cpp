@@ -15,6 +15,7 @@
 #include "Arc0.hpp"
 #include "Arc0Walk.hpp"
 #include "Xpck.hpp"
+#include "Yw1Randomizer.hpp"
 #include "Game.hpp"
 #include "JpNames.hpp"
 #include "SaveSlot.hpp"
@@ -35,13 +36,13 @@ constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォ
 constexpr const char *kLogFile = "random_log.txt";
 // 3gx の置き場所（ゲームごと: /luma/plugins/<タイトル ID>）
 std::string PluginDir() { return Game::PluginDir(); }
-constexpr u64 kBaseTitle = 0x0004000000155100ULL;
-// 更新データ: 0004000E00155100（RomFS は自分の RomFS の種類 5 で開く）
-constexpr const char *kBaseDir = "/luma/titles/0004000000155100/romfs";
+// Luma の LayeredFS の場所（ゲームごと）。更新データの RomFS は自分の RomFS の種類 5 で開く
+const char *BaseDir() { static const std::string s = Utils::Format("/luma/titles/%016llX/romfs", (unsigned long long)Game::Current().title); return s.c_str(); }
+const char *UpdateDir() { static const std::string s = Utils::Format("/luma/titles/%016llX/romfs", (unsigned long long)Game::UpdateTitle()); return s.c_str(); }
+const char *FaName() { return Game::Current().faName; }
+bool IsYw1() { return Game::Current().id == Game::Id::YW1; }
 constexpr const char *kReadySuffix = ".ready";
 constexpr const char *kFixSuffix = ".fixattr";   // 属性ダメージの修正を次の起動時にやる印（一時的）   // .tmp を次の起動時に入れ替える印
-constexpr const char *kUpdateDir = "/luma/titles/0004000E00155100/romfs";
-constexpr const char *kFaName = "yw2_a.fa";
 
 Options g_opt;
 bool g_loaded = false;
@@ -267,7 +268,7 @@ std::string SeedFromLog();
 Result RenameSd(const std::string &from, const std::string &to);
 // 今のランダム化の結果の fa（次の起動で入れ替える fa があれば、そちら）
 std::string CurrentFaPath() {
-    const std::string path = std::string(kBaseDir) + "/" + kFaName, tmp = path + ".tmp";
+    const std::string path = std::string(BaseDir()) + "/" + FaName(), tmp = path + ".tmp";
     return (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
 }
 // SD のファイルの CRC32（無ければ false）
@@ -383,11 +384,22 @@ bool ForEachRootFile(Handle fh, const std::function<bool(const std::string &, u6
 bool FindFa(Handle fh, u64 &faOff, u64 &faSize) {
     bool found = false;
     ForEachRootFile(fh, [&](const std::string &name, u64 o, u64 sz) {
-        if (name != kFaName) return true;
+        if (name != FaName()) return true;
         faOff = o; faSize = sz; found = true;
         return false;
     });
     return found;
+}
+
+// 見つからなかった時に出す: RomFS のルートにある .fa の名前
+std::string RootFaList(Handle fh) {
+    std::string names;
+    if (!fh) return names;
+    ForEachRootFile(fh, [&](const std::string &name, u64, u64) {
+        if (name.size() > 3 && name.compare(name.size() - 3, 3, ".fa") == 0) names += (names.empty() ? "" : " ") + name;
+        return names.size() < 200;
+    });
+    return names.empty() ? std::string() : "\nRomFS にある fa: " + names;
 }
 
 Result OpenOwnRomfs(Handle &fh) {
@@ -515,7 +527,7 @@ std::string Join(const char *dir, const char *name) { return std::string(dir) + 
 bool WriteFa(const rnd::Arc0 &arc, const std::function<rnd::Arc0Content(int)> &content, const char *dir, u8 *buf, size_t cap,
              Progress &prog, std::string &error) {
     SdMakeDirs(dir);
-    const std::string path = Join(dir, kFaName), tmp = path + ".tmp";
+    const std::string path = Join(dir, FaName()), tmp = path + ".tmp";
     SdDelete(tmp);
     SdDelete(path);
     Handle h;
@@ -540,7 +552,7 @@ Result RenameSd(const std::string &from, const std::string &to) {
     return FSUSER_RenameFile(g_sdmc, fsMakePath(PATH_ASCII, from.c_str()), g_sdmc, fsMakePath(PATH_ASCII, to.c_str()));
 }
 bool FinishFa(const char *dir, bool &pending, std::string &error) {
-    const std::string path = Join(dir, kFaName), tmp = path + ".tmp", mark = path + kReadySuffix;
+    const std::string path = Join(dir, FaName()), tmp = path + ".tmp", mark = path + kReadySuffix;
     pending = false;
     SdDelete(mark);
     Result r = RenameSd(tmp, path);
@@ -562,7 +574,8 @@ bool FinishFa(const char *dir, bool &pending, std::string &error) {
 
 std::string SettingsSummary() {
     std::string s = Utils::Format("シード: %lu\n", (unsigned long)g_opt.seed);
-    for (const Item &it : kItems) s += std::string(it.label) + ": " + ValueText(it, it.get(g_opt)) + (Enabled(it) ? "" : "（無効）") + "\n";
+    for (const Item &it : kItems)
+        if (Shown(it)) s += std::string(it.label) + ": " + ValueText(it, it.get(g_opt)) + (Enabled(it) ? "" : "（無効）") + "\n";
     return s;
 }
 
@@ -584,7 +597,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     u64 baseOff = 0, baseSize = 0, updOff = 0, updSize = 0;
     if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, baseOff, baseSize)) {
         if (baseH) FSFILE_Close(baseH);
-        error = "ゲームの RomFS から yw2_a.fa を読めません";
+        error = std::string("ゲームの RomFS から ") + FaName() + " を読めません" + RootFaList(baseH);
         return false;
     }
     // 更新データ（Ver1.1 以降）の fa。ゲームは同じファイルなら更新データ側を読むので、これが読めないとランダム化が効かない
@@ -595,7 +608,7 @@ bool DoGenerate(std::string &error, std::string &report) {
                     : Utils::Format("  更新データの fa: なし (0x%08lX)", (unsigned long)updRc));
     if (!hasUpdate) {
         const std::string q = R_SUCCEEDED(updRc)
-            ? std::string("更新データに yw2_a.fa がありません\n本体分だけで作りますか？")
+            ? std::string("更新データに ") + FaName() + " がありません\n本体分だけで作りますか？"
             : Utils::Format("更新データを読めません (0x%08lX)\n更新データを入れている場合、本体分だけでは\nランダム化が効きません。本体分だけで作りますか？", (unsigned long)updRc);
         if (!ui::UiMessage(q, true, false)) {
             if (baseH) FSFILE_Close(baseH);
@@ -612,7 +625,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     RomfsSource baseSrc(baseH, baseOff, baseSize), updSrc(updH, updOff, updSize);
 
     // 読んでいるのが SD の生成済み fa ではないことを確かめる（LayeredFS の影響を受けていたら、ランダム化を重ねてしまう）
-    const std::string basePath = Join(kBaseDir, kFaName), updPath = Join(kUpdateDir, kFaName);
+    const std::string basePath = Join(BaseDir(), FaName()), updPath = Join(UpdateDir(), FaName());
     const s64 oldBase = SdFileSize(basePath), oldUpd = SdFileSize(updPath);
     if (oldBase >= 0 && u64(oldBase) == baseSize) {
         u8 a[0x48], b[0x48];
@@ -648,15 +661,24 @@ bool DoGenerate(std::string &error, std::string &report) {
     prog.SetPhase("1/4 元の fa を開いています", 10, 30);
     prog.Step("fa の表を読み込み中");
     rnd::Arc0 base, update;
-    if (!base.Open(baseSrc, error)) { error = "本体の fa: " + error; return false; }
+    // 初代は表の名前に版の番号が付いていて名前で探すので、そのフォルダの名前を残す
+    const std::vector<std::string> keep = IsYw1() ? rnd::Yw1Randomizer::KeepNames() : std::vector<std::string>{"data/res/shop/"};
+    if (!base.Open(baseSrc, error, keep)) { error = "本体の fa: " + error; return false; }
     Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
-    if (hasUpdate && !update.Open(updSrc, error)) { error = "更新データの fa: " + error; return false; }
+    if (hasUpdate && !update.Open(updSrc, error, keep)) { error = "更新データの fa: " + error; return false; }
     if (hasUpdate) Trace(Utils::Format("  更新データの fa: %u ファイル", unsigned(update.FileCount())));
 
     prog.SetPhase("2/4 ランダム化（妖怪の表など）", 30, 100);
     rnd::FileStore store(base, hasUpdate ? &update : nullptr);
-    rnd::Yw2Randomizer r(store, g_opt);
-    if (!r.RunTables([&](const char *s) { prog.Step(s, 8); }, error)) return false;
+    // ゲームごとのランダマイザー（2 段の流れは同じ）
+    std::unique_ptr<rnd::Yw2Randomizer> r2;
+    std::unique_ptr<rnd::Yw1Randomizer> r1;
+    if (IsYw1()) r1.reset(new rnd::Yw1Randomizer(store, g_opt));
+    else r2.reset(new rnd::Yw2Randomizer(store, g_opt));
+    {
+        auto step = [&](const char *s) { prog.Step(s, 8); };
+        if (!(r1 ? r1->RunTables(step, error) : r2->RunTables(step, error))) return false;
+    }
 
     auto openRw = [&](const std::string &path, Handle &h) {
         return R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0));
@@ -709,7 +731,7 @@ bool DoGenerate(std::string &error, std::string &report) {
         const int end = 960;
         prog.SetPhase(hasUpdate ? "3/4 書き出し（初回だけ・更新データ入り）" : "3/4 書き出し（初回だけ）", 100, end);
         prog.Step(basePath);
-        if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, kBaseDir, buf.data(), cap, prog, error)) return false;
+        if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, BaseDir(), buf.data(), cap, prog, error)) return false;
         if (!openRw(baseTmp, bh)) { error = "書き出した fa を開けません"; return false; }
         bf.reset(new SdRwFile(bh));
         if (!ob.Open(*bf, *bf, base, error)) { error = "書き出した fa: " + error; return false; }
@@ -720,7 +742,8 @@ bool DoGenerate(std::string &error, std::string &report) {
     prog.SetPhase("4/4 ランダム化（マップ・ショップ）", diff ? 500 : 960, 1000);
     store.DropCache();
     store.SetOutputs(&ob, nullptr);
-    if (!r.RunInPlace(store, diff, [&](const char *s) { prog.Step(s, 5); }, error)) {
+    auto step2 = [&](const char *s) { prog.Step(s, 5); };
+    if (!(r1 ? r1->RunInPlace(store, diff, step2, error) : r2->RunInPlace(store, diff, step2, error))) {
         // 作業用の fa（.tmp）は残す。形は壊れていないので、次回は差分で短くやり直せる
         error += "\n（作業用の fa は残しました。次の生成は短時間で済みます）";
         return false;
@@ -728,7 +751,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     bf.reset();
     if (bh) { FSFILE_Close(bh); bh = 0; }
     bool pending = false;
-    if (!FinishFa(kBaseDir, pending, error)) return false;
+    if (!FinishFa(BaseDir(), pending, error)) return false;
     SdDelete(updPath);   // 前の版が作った更新データ用の fa（Luma は読まない）は消す
     SdDelete(updTmp);
     Trace(diff ? "  前回の fa に差分を書きました" : "  fa を丸ごと書き出しました");
@@ -737,13 +760,14 @@ bool DoGenerate(std::string &error, std::string &report) {
     // ランダム化の内容: 1 行ずつ書く（まとめた文字列を作らない）。表などはここで先に捨てる
     store.DropCache();
     // 名前は日本語で（元の fa の文字の表から。ランダム化では変えないファイル）。読めなければ英語のまま
+    // （初代はまだ: 英語の名前と番号）
     rnd::JpNames names;
-    bool jpNames;
-    {
+    bool jpNames = false;
+    if (r2) {
         std::string e;
-        jpNames = names.Load(store, r, e);
+        jpNames = names.Load(store, *r2, e);
         if (!jpNames) Trace("  日本語の名前を読めなかった物は英語にしました: " + e);
-        r.SetNames(&names);
+        r2->SetNames(&names);
     }
     // fa と同じく libctru の SD 操作で書く（CTRPF の File とは混ぜない）
     {
@@ -764,13 +788,16 @@ bool DoGenerate(std::string &error, std::string &report) {
                 }
             };
             put((std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n").c_str());
-            r.WriteLog(put);
+            if (r1) r1->WriteLog(put);
+            else r2->WriteLog(put);
             if (used) flush();
             FSFILE_Close(h);
         }
     }
     // 検索用ファイル: ランダム化した表がまだメモリにあるので、fa を読み直さずに書ける
-    {
+    if (r1) SdDelete(IndexPath());   // 初代の検索はまだ（前のものは残さない）
+    else {
+        rnd::Yw2Randomizer &r = *r2;
         std::string e;
         size_t count = 0;
         // 日本語の名前が読めなかった時は鍵を変えておく（次の検索で作り直す）
@@ -811,7 +838,7 @@ const char *const kTabNames[4] = {"特性 (1)", "特性 (2)", "野生エリア",
 int ValueCount(const Item &it) {
     switch (it.kind) {
     case Kind::Mode3: return 3;
-    case Kind::Stat3: return 4;
+    case Kind::Stat3: return IsYw1() ? 3 : 4;   // 初代に「ランク準拠」は無い
     case Kind::Rand2:
     case Kind::Check: return 2;
     case Kind::Percent: return 101;
@@ -834,9 +861,28 @@ std::string ValueText(const Item &it, int v) {
 
 bool Enabled(const Item &it) { return it.parent < 0 || kItems[it.parent].get(Opt()) != 0; }
 
+// 初代に無い項目は出さない（魂は無い。詰み防止はいつも入れる。仲間にできない妖怪の解禁はまだ）
+bool Shown(const Item &it) {
+    if (!IsYw1()) return true;
+    return std::strcmp(it.key, "soul") != 0 && std::strcmp(it.key, "avoidBlocked") != 0 && std::strcmp(it.key, "unlockUnscoutable") != 0;
+}
+
+// 初代で中身の違う項目の説明（YKWrandomizer の YW1 の処理に合わせる）
+const char *Help(const Item &it) {
+    if (!IsYw1()) return it.help;
+    static const struct { const char *key, *help; } kYw1[] = {
+        {"rarity", "レア妖怪かどうかを変える（1 割ほどがレアになる）。\nランダム(進化連動): 進化した後も進化前と同じ"},
+        {"baseStat", "入れ替え: HP・ちから・ようりょく・まもり・すばやさの並びを入れ替える\nランダム: YKWrandomizer と同じ（レア・レジェンドは高め）"},
+        {"newEvolution", "進化しない妖怪の 2〜3 割ほどを 2 体ずつ組にして、新しく進化を付ける"},
+        {"wild", "草むらなどで出る妖怪を、マップごとに入れ替える。\n仲間にできる妖怪は、枠が足りればどこかのマップに出る"},
+    };
+    for (const auto &h : kYw1) if (std::strcmp(it.key, h.key) == 0) return h.help;
+    return it.help;
+}
+
 int ChangedCount() {
     int n = 0;
-    for (const Item &it : kItems) if (it.get(Opt()) != 0 && Enabled(it)) n++;
+    for (const Item &it : kItems) if (it.get(Opt()) != 0 && Enabled(it) && Shown(it)) n++;
     return n;
 }
 
@@ -877,7 +923,7 @@ int GeneratedSizeMb() {
     fsInit();
     int mb = -1;
     if (OpenSd()) {
-        const s64 s = SdFileSize(Join(kBaseDir, kFaName));
+        const s64 s = SdFileSize(Join(BaseDir(), FaName()));
         if (s >= 0) mb = int(s >> 20);
         CloseSd();
     }
@@ -964,7 +1010,7 @@ void RepairAttributes() {
     fsInit();
     std::string msg, error;
     if (OpenSd()) {
-        const std::string path = Join(kBaseDir, kFaName);
+        const std::string path = Join(BaseDir(), FaName());
         std::string target = path;
         if (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(path + ".tmp") > 0) target = path + ".tmp";   // 入れ替え待ちの方
         if (SdFileSize(target) <= 0) {
@@ -1020,7 +1066,7 @@ struct OriginalFa {
     }
     bool Open(std::string &error, const std::vector<std::string> &keep = {"data/res/shop/"}) {
         u64 bo = 0, bs = 0, uo = 0, us = 0;
-        if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, bo, bs)) { error = "ゲームの RomFS から yw2_a.fa を読めません"; return false; }
+        if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, bo, bs)) { error = std::string("ゲームの RomFS から ") + FaName() + " を読めません" + RootFaList(baseH); return false; }
         hasUpdate = R_SUCCEEDED(OpenUpdateRomfs(updH)) && FindFa(updH, uo, us);
         if (!hasUpdate && updH) { FSFILE_Close(updH); updH = 0; }
         baseSrc.reset(new RomfsSource(baseH, bo, bs));
@@ -1153,7 +1199,7 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     prog.SetBottomTitle("保存中");
     prog.SetPhase("元の fa を開いています", 0, 50);
     prog.Step("ゲームの RomFS");
-    const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp";
+    const std::string path = Join(BaseDir(), FaName()), tmp = path + ".tmp";
     // 次の起動で入れ替える fa があれば、そちらが今の結果
     const std::string target = (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
     if (SdFileSize(target) <= 0) { error = "生成した fa がありません"; return false; }
@@ -1229,7 +1275,7 @@ bool DoRestoreSlot(int slot, std::string &error) {
     store.MarkTouched();
 
     // 生成の差分と同じ: 作業中は .tmp の名前にして、最後に戻す（ゲームが使っていれば次の起動で入れ替える）
-    const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp";
+    const std::string path = Join(BaseDir(), FaName()), tmp = path + ".tmp";
     const bool pendingBefore = SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0;
     if (!pendingBefore) {
         if (SdFileSize(path) <= 0) { error = "生成した fa がありません（先に一度生成してください）"; return false; }
@@ -1258,7 +1304,7 @@ bool DoRestoreSlot(int slot, std::string &error) {
     }
     bool pending = false;
     std::string e2;
-    if (!FinishFa(kBaseDir, pending, e2) && ok) { error = e2; ok = false; }
+    if (!FinishFa(BaseDir(), pending, e2) && ok) { error = e2; ok = false; }
     if (!ok) return false;
     // ランダム化の内容も戻す
     if (!SdCopy(SlotLogPath(slot), LogPath())) SdDelete(LogPath());
@@ -1463,7 +1509,7 @@ void SearchEntry() {
 void ApplyPendingFa() {
     fsInit();
     if (OpenSd()) {
-        const std::string path = Join(kBaseDir, kFaName), tmp = path + ".tmp", mark = path + kReadySuffix;
+        const std::string path = Join(BaseDir(), FaName()), tmp = path + ".tmp", mark = path + kReadySuffix;
         if (SdFileSize(mark) >= 0 && SdFileSize(tmp) > 0) {
             SdDelete(path);
             if (R_SUCCEEDED(RenameSd(tmp, path))) SdDelete(mark);
@@ -1480,13 +1526,13 @@ void ApplyPendingFa() {
 }
 
 bool RemoveGenerated() {
-    if (!(MessageBox("生成した fa を消す", "SD の yw2_a.fa（本体・更新データ用）を消して、元のゲームに戻します。\nよろしいですか？",
+    if (!(MessageBox("生成した fa を消す", "SD の " + std::string(FaName()) + "（本体・更新データ用）を消して、元のゲームに戻します。\nよろしいですか？",
                      DialogType::DialogYesNo))()) return false;
     fsInit();
     int removed = 0;
     if (OpenSd()) {
-        for (const char *dir : {kBaseDir, kUpdateDir}) {
-            const std::string p = Join(dir, kFaName);
+        for (const char *dir : {BaseDir(), UpdateDir()}) {
+            const std::string p = Join(dir, FaName());
             if (SdFileSize(p) >= 0) { SdDelete(p); removed++; }
             SdDelete(p + ".tmp");
             SdDelete(p + kReadySuffix);

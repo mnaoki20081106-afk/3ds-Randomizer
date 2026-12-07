@@ -70,6 +70,18 @@ static void InitPreparingMenu(PluginMenu &menu) {
     AddCommon(menu, new MenuFolder("テスト", "このゲームのランダム化は準備中です。解析のため「名前の表を書き出す」の結果を送ってください"));
 }
 
+// 妖怪ウォッチ（初代）: 生成と消すだけ（検索・保存・日本語の名前はまだ）
+static void InitYw1Menu(PluginMenu &menu) {
+    menu += new MenuEntry(RandomizerName(), nullptr, RandomizerEntry,
+                          "YKWrandomizer の初代の処理で、ランダム化した yw1_a.fa を作る。\n"
+                          "作った fa は Luma の LayeredFS の場所に置くので、起動し直せばそのまま遊べる。\n"
+                          "ストーリーで要る妖怪・アイテムの修正はいつも入れる。\n"
+                          "設定画面: L/R でタブ、↑↓で項目、←→で値、START で生成");
+    menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
+                          "/luma/titles/ に置いた yw1_a.fa を消して、元のゲームに戻す");
+    AddCommon(menu, new MenuFolder("テスト"));
+}
+
 static void InitMenu(PluginMenu &menu) {
     menu += new MenuEntry(RandomizerName(), nullptr, RandomizerEntry,
                           "元の exe と同じ項目を選んで、ランダム化した yw2_a.fa を作る。\n"
@@ -115,6 +127,7 @@ int main(void) {
     menu->ShowWelcomeMessage(false);
 
     if (game.id == Game::Id::YW2) InitMenu(*menu);
+    else if (game.id == Game::Id::YW1) InitYw1Menu(*menu);
     else InitPreparingMenu(*menu);
     Process::SetProcessEventCallback(OnProcessEvent);
 

@@ -33,6 +33,8 @@ namespace App {
     int ValueCount(const Item &item);
     // 親が「変更しない」で効かない項目なら false
     bool Enabled(const Item &item);
+    bool Shown(const Item &item);         // このゲームで出す項目か
+    const char *Help(const Item &item);   // このゲームでの説明
     // 「変更しない」以外になっている項目の数
     int ChangedCount();
     // おまかせ設定（全部ランダム / 全部元に戻す）
