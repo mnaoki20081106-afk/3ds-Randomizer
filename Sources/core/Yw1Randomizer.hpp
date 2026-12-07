@@ -60,6 +60,9 @@ private:
     bool IsStaticId(uint32_t id) const;
     uint32_t PickByRank(const std::vector<const Yokai *> &pool);
     int ScaleLevel(int level, int pct) const;
+    // 基本ステータス「ランダム(ランク準拠)」: 元の表のランクごとの平均から、ランクごとの強さを決める
+    void RankTable();
+    void RankStats(Yokai &y);
 
     FileStore *_files;
     Options _opt;
@@ -77,5 +80,6 @@ private:
     struct LegendNote { uint32_t id, seal[8]; };
     std::vector<LegendNote> _legendNotes;
     const JpNames *_names = nullptr;
+    int _rankHp[6] = {}, _rankOther[6] = {}, _hpJitter[6] = {}, _otherJitter[6] = {};
 };
 } // namespace rnd

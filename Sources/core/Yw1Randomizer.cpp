@@ -268,7 +268,7 @@ void Yw1Randomizer::YokaiInheritance(const Yokai &o, Yokai &n) {
     if (_opt.rank == Mode::Follow) n.rank = _rng.Next(o.rank, 6);
     if (_opt.rarity == Mode::Follow) n.isRare = o.isRare;
     if (_opt.attribute == Mode::Follow) std::memcpy(n.attr, o.attr, sizeof n.attr);
-    if (_opt.baseStat == StatMode::Random || _opt.baseStat == StatMode::RankBased) {
+    if (_opt.baseStat == StatMode::Random) {   // ランク準拠は受け継がない（真打と同じ）
         for (int s = 0; s < 5; s++) n.minStat[s] = n.maxStat[s] = o.minStat[s] + (s == 0 ? _rng.Next(10, 21) : _rng.Next(5, 11)) + n.rank;
     }
     if (_opt.attack == Mode::Follow) n.attack = o.attack;
@@ -277,8 +277,59 @@ void Yw1Randomizer::YokaiInheritance(const Yokai &o, Yokai &n) {
     if (_opt.soultimate == Mode::Follow) n.soultimate = o.soultimate;
 }
 
+// 元の表（ランダム化の前）で、仲間にできる妖怪のランクごとの平均（HP・ほかの 4 つの合計）を出す。
+// 上のランクほど必ず大きくなるようにそろえ、揺れはとなりのランクとの差の半分より小さくする（合計は必ず上のランクの方が高い）
+void Yw1Randomizer::RankTable() {
+    long hp[6] = {}, other[6] = {}, n[6] = {};
+    for (const Yokai &y : _yokais) {
+        if (!IsPlayable(y) || y.rank < 0 || y.rank > 5) continue;
+        hp[y.rank] += y.minStat[0];
+        other[y.rank] += y.minStat[1] + y.minStat[2] + y.minStat[3] + y.minStat[4];
+        n[y.rank]++;
+    }
+    for (int r = 0; r < 6; r++) {
+        _rankHp[r] = n[r] ? int(hp[r] / n[r]) : 0;
+        _rankOther[r] = n[r] ? int(other[r] / n[r]) : 0;
+    }
+    // 妖怪のいないランクは、となりから埋める。上のランクほど HP は 1 以上、合計は 4 以上大きく
+    for (int r = 0; r < 6; r++) {
+        if (r == 0) {
+            if (!_rankHp[0]) _rankHp[0] = 20;
+            if (!_rankOther[0]) _rankOther[0] = 80;
+            continue;
+        }
+        if (_rankHp[r] < _rankHp[r - 1] + 1) _rankHp[r] = _rankHp[r - 1] + 1;
+        if (_rankOther[r] < _rankOther[r - 1] + 4) _rankOther[r] = _rankOther[r - 1] + 4;
+    }
+    for (int r = 0; r < 6; r++) {
+        const int gh = std::min(r > 0 ? _rankHp[r] - _rankHp[r - 1] : 99, r < 5 ? _rankHp[r + 1] - _rankHp[r] : 99);
+        const int go = std::min(r > 0 ? _rankOther[r] - _rankOther[r - 1] : 99, r < 5 ? _rankOther[r + 1] - _rankOther[r] : 99);
+        _hpJitter[r] = (gh - 1) / 2;
+        _otherJitter[r] = (go - 1) / 2;
+    }
+}
+
+void Yw1Randomizer::RankStats(Yokai &y) {
+    const int r = y.rank < 0 ? 0 : y.rank > 5 ? 5 : y.rank;
+    y.minStat[0] = y.maxStat[0] = _rankHp[r] + _rng.Next(-_hpJitter[r], _hpJitter[r] + 1);
+    const int total = _rankOther[r] + _rng.Next(-_otherJitter[r], _otherJitter[r] + 1);
+    int w[4], sum = 0;
+    for (int k = 0; k < 4; k++) { w[k] = _rng.Next(80, 121); sum += w[k]; }
+    int left = total;
+    for (int k = 0; k < 4; k++) {
+        int v = k < 3 ? total * w[k] / sum : left;   // 最後は残り（合計をぴったりに）
+        if (v < 1) v = 1;
+        left -= v;
+        // レア・レジェンドの上乗せは真打と同じ
+        if (y.isRare && !y.isLegendary) v += int(0.07 * v);
+        if (y.isLegendary) v += int(0.1 * v);
+        y.minStat[k + 1] = y.maxStat[k + 1] = v;
+    }
+}
+
 void Yw1Randomizer::RandomizeYokai() {
     const int tribes = int(_t.tribesCount);
+    if (_opt.baseStat == StatMode::RankBased) RankTable();
     for (size_t i = 0; i < _yokais.size(); i++) {
         Yokai &y = _yokais[i];
         CfgDoc::Ent &p = _param.doc.ents[_paramAt[i]];
@@ -324,7 +375,9 @@ void Yw1Randomizer::RandomizeYokai() {
                 int old[5];
                 std::memcpy(old, y.minStat, sizeof old);
                 for (int s = 0; s < 5; s++) y.minStat[s] = y.maxStat[s] = old[order[s]];
-            } else if (_opt.baseStat == StatMode::Random || _opt.baseStat == StatMode::RankBased) {
+            } else if (_opt.baseStat == StatMode::RankBased) {
+                RankStats(y);
+            } else if (_opt.baseStat == StatMode::Random) {
                 int st[5];
                 for (int s = 0; s < 5; s++) {
                     int v = s == 0 ? _rng.Next(19, 31) : _rng.Next(13, 26);
@@ -355,8 +408,11 @@ void Yw1Randomizer::RandomizeYokai() {
 
     // 元の FixYokai（ストーリーで要る妖怪のランクを下げる: 合体のクエストなど）
     for (Yokai &y : _yokais) {
+        const int before = y.rank;
         if (y.baseId == 0x871F067Cu || y.baseId == 0xADF03F88u) y.rank = 0;    // ダルマ・ブーフー
         else if (y.baseId == 0xAFB681D1u && y.rank > 1) y.rank = 1;            // もちもち
+        // ランク準拠なら、下げたランクに合わせてステータスも作り直す（真打と同じ）
+        if (y.rank != before && IsPlayable(y) && _opt.baseStat == StatMode::RankBased) RankStats(y);
     }
 
     // 進化
@@ -416,6 +472,11 @@ void Yw1Randomizer::RandomizeYokai() {
     for (const Evolution &e : _evolutions) {
         Yokai *o = FindYokai(e.base), *n = FindYokai(e.evolveTo);
         if (o && n) YokaiInheritance(*o, *n);
+    }
+    // ランク準拠: 受け継ぎでランクが変わった妖怪も、今のランクどおりに作り直す
+    if (_opt.baseStat == StatMode::RankBased) {
+        for (const Evolution &e : _evolutions) if (Yokai *n = FindYokai(e.evolveTo)) if (IsPlayable(*n)) RankStats(*n);
+        for (const Fusion &f : _fusions) if (!f.evolveToIsItem) if (Yokai *n = FindYokai(f.evolveTo)) if (IsPlayable(*n)) RankStats(*n);
     }
 }
 

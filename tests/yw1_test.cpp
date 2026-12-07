@@ -36,12 +36,13 @@ struct RwFile : Source, Sink {
 static bool ReadPath(Arc0 &a, const char *p, Bytes &out) { int i = a.Find(p); return i >= 0 && a.ReadFile(i, out); }
 static bool Doc(Arc0 &a, const char *p, CfgDoc &d) { Bytes b; std::string e; return ReadPath(a, p, b) && d.Parse(b, e); }
 
+static StatMode gStat = StatMode::Random;
 static Options AllOn(uint32_t seed) {
     Options o;
     o.seed = seed;
     o.tribe = o.rank = o.rarity = o.attribute = Mode::Random;
     o.attack = o.technique = o.inspirit = o.soultimate = Mode::Follow;
-    o.baseStat = StatMode::Random;
+    o.baseStat = gStat;
     o.drop = o.expCurve = o.skill = o.evolution = o.newEvolution = o.fusion = o.scaleMoney = o.scaleExp = true;
     o.bossStatPct = 50; o.staticYokai = true; o.staticLevelPct = 50; o.wild = true; o.wildLevelPct = 100;
     o.legendary = o.lockLegendary = o.legendRequirement = o.crank = o.treasure = o.shop = true;
@@ -230,6 +231,7 @@ int main(int, char **argv) {
     CHECK(log1 == log2);
     // いろいろなシードで落ちない・表の外を指さない
     for (uint32_t s = 1; s <= 200; s++) {
+        gStat = s % 3 == 0 ? StatMode::RankBased : s % 3 == 1 ? StatMode::Random : StatMode::Shuffle;   // ランク準拠も
         std::string l;
         if (Run(argv[1], argv[2], argv[4], argv[5], s, l)) { std::printf("seed %u\n", s); return 1; }
     }

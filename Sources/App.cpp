@@ -845,7 +845,7 @@ const char *const kTabNames[4] = {"特性 (1)", "特性 (2)", "野生エリア",
 int ValueCount(const Item &it) {
     switch (it.kind) {
     case Kind::Mode3: return 3;
-    case Kind::Stat3: return IsYw1() ? 3 : 4;   // 初代に「ランク準拠」は無い
+    case Kind::Stat3: return 4;
     case Kind::Rand2:
     case Kind::Check: return 2;
     case Kind::Percent: return 101;
@@ -879,7 +879,7 @@ const char *Help(const Item &it) {
     if (!IsYw1()) return it.help;
     static const struct { const char *key, *help; } kYw1[] = {
         {"rarity", "レア妖怪かどうかを変える（1 割ほどがレアになる）。\nランダム(進化連動): 進化した後も進化前と同じ"},
-        {"baseStat", "入れ替え: HP・ちから・ようりょく・まもり・すばやさの並びを入れ替える\nランダム: YKWrandomizer と同じ（レア・レジェンドは高め）"},
+        {"baseStat", "入れ替え: HP・ちから・ようりょく・まもり・すばやさの並びを入れ替える\nランダム: YKWrandomizer と同じ（レア・レジェンドは高め）\nランダム(ランク準拠): 強さの合計はランクで決まり、配分だけランダム\n　（元のゲームのランクごとの平均から。上のランクほど必ず強い）"},
         {"newEvolution", "進化しない妖怪の 2〜3 割ほどを 2 体ずつ組にして、新しく進化を付ける"},
         {"wild", "草むらなどで出る妖怪を、マップごとに入れ替える。\n仲間にできる妖怪は、枠が足りればどこかのマップに出る"},
     };
