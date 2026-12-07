@@ -24,6 +24,13 @@ std::string Normalize(const std::string &path) {
     return path.substr(b);
 }
 
+// keepNamesIn の 1 つがフォルダ名に合うか。"data/res/map/*" のように * で終わるものは頭が合えばよい
+bool KeepMatches(const std::string &keep, const char *dir) {
+    const std::string k = Normalize(keep);
+    if (!k.empty() && k.back() == '*') return std::strncmp(dir, k.c_str(), k.size() - 1) == 0;
+    return k == dir;
+}
+
 
 uint32_t Crc32(const char *s, size_t n) {
     static uint32_t table[256];
@@ -293,7 +300,7 @@ bool Arc0::Open(Source &src, std::string &error, const std::vector<std::string> 
             if (at + n.size() + 1 > end) end = at + n.size() + 1;
         }
         for (const std::string &keep : keepNamesIn)
-            if (Normalize(keep) == dir && end <= names.size())
+            if (KeepMatches(keep, dir.c_str()) && end <= names.size())
                 _keptNames.emplace_back(di, Bytes(names.begin() + d.fileNameStart, names.begin() + end));
     }
     if (_crcOk) Bytes().swap(names);
@@ -454,26 +461,40 @@ bool Arc0::ScanNames(const NameStream &raw, uint64_t tableSize, const std::vecto
     if (!ordered || !_crcOk) return false;
     SortDirs();
 
-    // 残すフォルダを名前で確かめる。CRC の見当で拾えていなければ、そのフォルダだけもう一度展開して拾う
-    for (const std::string &keep : keepNamesIn) {
-        const int di = FindDir(Normalize(keep));
-        if (di < 0) continue;
-        bool listed = false;
-        for (const auto &k : _keptNames) listed |= k.first == di;
-        if (listed) continue;
-        Kept *k = keptOf(di);
-        Kept again{di, Bytes(), true};
-        if (!k) {
+    // 残すフォルダを名前で確かめる。CRC の見当で拾えていないフォルダ（"…*" の頭で決めるものを含む）は、
+    // まとめてもう一度だけ展開して拾う
+    std::vector<int> want;
+    for (int di = 0; di < dirCount; di++) {
+        const char *dn = _dirNameBlob.c_str() + _dirNameAt[di];
+        bool match = false;
+        for (const std::string &keep : keepNamesIn) match |= KeepMatches(keep, dn);
+        if (!match) continue;
+        if (Kept *k = keptOf(di)) { if (k->ok) _keptNames.emplace_back(di, std::move(k->names)); continue; }
+        want.push_back(di);
+    }
+    if (!want.empty()) {
+        std::vector<Kept> again;
+        std::vector<std::pair<uint64_t, int64_t>> all;
+        for (int di : want) {
+            again.push_back({di, Bytes(), true});
             build(di, false);
-            nextDir = order.size();
-            auto add = [&](int64_t tag, const std::string &n, bool terminated) {
-                store(again, FileAt(int(tag & 0xFFFFFFFF)).nameOffsetInFolder, n, terminated);
-            };
-            bool ord = true;
-            if (!cur.empty() && !ScanStrings(raw, next, add, ord)) { error = "名前表を展開できません"; return false; }
-            k = &again;
+            all.insert(all.end(), cur.begin(), cur.end());
         }
-        if (k->ok) _keptNames.emplace_back(di, std::move(k->names));
+        std::stable_sort(all.begin(), all.end(), [](const std::pair<uint64_t, int64_t> &a, const std::pair<uint64_t, int64_t> &b) {
+            return a.first < b.first;
+        });
+        cur = std::move(all);
+        curAt = 0;
+        nextDir = order.size();
+        auto add = [&](int64_t tag, const std::string &n, bool terminated) {
+            const int di = int(tag >> 32);
+            for (Kept &k : again)
+                if (k.dir == di) { store(k, FileAt(int(tag & 0xFFFFFFFF)).nameOffsetInFolder, n, terminated); break; }
+        };
+        bool ord = true;
+        if (!cur.empty() && !ScanStrings(raw, next, add, ord)) { error = "名前表を展開できません"; return false; }
+        for (Kept &k : again)
+            if (k.ok) _keptNames.emplace_back(k.dir, std::move(k.names));
     }
     return true;
 }

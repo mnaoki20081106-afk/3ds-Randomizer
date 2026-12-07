@@ -98,6 +98,8 @@ public:
     Bytes *Need(const std::string &path, const char *what, std::string &error);
     std::vector<std::string> SubFolders(const std::string &dir) const;
     std::vector<std::string> FilesIn(const std::string &dir) const { return _base.ListFolder(dir); }
+    // 更新データの fa のフォルダの中（更新データが無ければ空）
+    std::vector<std::string> UpdateFilesIn(const std::string &dir) const { return _update ? _update->ListFolder(dir) : std::vector<std::string>(); }
 
     // 後でその場で書き換えるファイル。書き出しの時、ほかのファイルと中身を共有させない
     void MarkInPlace(const std::string &path);

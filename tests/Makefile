@@ -1,7 +1,7 @@
 # PC でコアの処理をテストする: make -C tests
 CXX ?= g++
 CORE := ../Sources/core
-SRC := $(CORE)/Inflate.cpp $(CORE)/Arc0.cpp $(CORE)/Arc0Walk.cpp $(CORE)/Level5Compress.cpp $(CORE)/Xpck.cpp $(CORE)/Yw2Randomizer.cpp $(CORE)/Yw2Tables.cpp $(CORE)/SaveSlot.cpp $(CORE)/Search.cpp $(CORE)/JpNames.cpp $(CORE)/CfgBin.cpp $(CORE)/Sjis.cpp $(CORE)/SjisTable.cpp $(CORE)/CfgDoc.cpp
+SRC := $(CORE)/Inflate.cpp $(CORE)/Arc0.cpp $(CORE)/Arc0Walk.cpp $(CORE)/Level5Compress.cpp $(CORE)/Xpck.cpp $(CORE)/Yw2Randomizer.cpp $(CORE)/Yw2Tables.cpp $(CORE)/SaveSlot.cpp $(CORE)/Search.cpp $(CORE)/JpNames.cpp $(CORE)/CfgBin.cpp $(CORE)/Sjis.cpp $(CORE)/SjisTable.cpp $(CORE)/CfgDoc.cpp $(CORE)/YkwTables.cpp $(CORE)/Yw1Randomizer.cpp
 FLAGS := -std=gnu++20 -O1 -Wall -Wextra -Wno-unused -fno-exceptions -fno-rtti -I$(CORE)
 all:
 	mkdir -p out
@@ -16,3 +16,6 @@ all:
 	out/yw2_test out/base.fa out/update.fa out/base.out.fa out/update.out.fa
 	$(CXX) $(FLAGS) -I../Sources/jpkb jpime_test.cpp ../Sources/jpkb/JpIme.cpp -o out/jpime_test
 	out/jpime_test ../dict/kanji-list.txt
+	$(CXX) $(FLAGS) yw1_test.cpp $(SRC) -o out/yw1_test
+	python3 make_yw1.py out/yw1.fa out/yw1u.fa && python3 make_yw1.py out/yw1bad.fa out/yw1u2.fa bad
+	out/yw1_test out/yw1.fa out/yw1u.fa out/yw1bad.fa out/yw1.out.fa out/yw1u.out.fa
