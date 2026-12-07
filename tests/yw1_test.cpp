@@ -219,6 +219,27 @@ int main(int, char **argv) {
         const size_t nl = mem.s.find('\n');
         CHECK(ParseIndexLine(mem.s.substr(nl + 1, mem.s.find('\n', nl + 1) - nl - 1), back) && back.name == info[0].name);
     }
+    // 999ダメージバグを直す: 小数の中身なのに整数の欄（ほかのランダマイザーの fa）を小数の欄に。元のゲームの形はそのまま
+    {
+        Bytes pb;
+        CHECK(ReadPath(base, "data/res/character/chara_param_0.02.cfg.bin", pb));
+        const size_t size = pb.size();
+        CHECK(Yw1Randomizer::FixAttributeTypes(pb) == 0);   // 元の形（整数 1・小数 0.5）は直す所が無い
+        CfgDoc d;
+        CHECK(d.Parse(pb, err));
+        auto rows = d.Children("CHARA_PARAM_INFO_BEGIN", "CHARA_PARAM_INFO");
+        float half = 0.5f, one = 1.0f;
+        std::memcpy(&d.ents[rows[0]].vals[18], &half, 4); d.ents[rows[0]].types[18] = 1;   // 小数の中身・整数の欄（999 ダメージ）
+        d.ents[rows[1]].vals[19] = 1; d.ents[rows[1]].types[19] = 2;                       // 整数の中身・小数の欄
+        std::memcpy(&d.ents[rows[2]].vals[20], &one, 4); d.ents[rows[2]].types[20] = 2;    // 小数の 1.0（そのまま）
+        pb = d.Save();
+        CHECK(Yw1Randomizer::FixAttributeTypes(pb) == 2 && pb.size() == size);
+        CHECK(d.Parse(pb, err));
+        CHECK(d.ents[rows[0]].types[18] == 2 && d.ents[rows[0]].F(18) == 0.5f);
+        CHECK(d.ents[rows[1]].types[19] == 1 && d.ents[rows[1]].F(19) == 1.0f);
+        CHECK(d.ents[rows[2]].types[20] == 2 && d.ents[rows[2]].F(20) == 1.0f);
+        CHECK(Yw1Randomizer::FixAttributeTypes(pb) == 0);
+    }
     // 保存・復元で使う一覧（ランダム化が書き換えるファイル）
     {
         FileStore store(base, &update);

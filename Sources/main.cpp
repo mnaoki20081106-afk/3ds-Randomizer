@@ -70,7 +70,7 @@ static void InitPreparingMenu(PluginMenu &menu) {
     AddCommon(menu, new MenuFolder("テスト", "このゲームのランダム化は準備中です。解析のため「名前の表を書き出す」の結果を送ってください"));
 }
 
-// 真打・初代で同じメニュー（999ダメージの修正は真打の古い版だけの問題なので真打だけ）
+// 真打・初代で同じメニュー
 static void InitMenu(PluginMenu &menu) {
     const Game::Info &game = Game::Current();
     const bool yw2 = game.id == Game::Id::YW2;
@@ -84,8 +84,9 @@ static void InitMenu(PluginMenu &menu) {
     menu += new MenuEntry("ランダム化の結果を検索（ネタバレ注意）", nullptr, [](MenuEntry *) { App::SearchEntry(); },
                           "ランダム化した妖怪を、種族・ランク・レアリティ・スキル・こうげき・妖術・とりつき・ひっさつで探す（一覧から選ぶ）。\n"
                           "注意: 結果を見ると、ゲームの面白さを損ねる可能性があります。");
-    if (yw2) menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
-                          "v0.2.21 までに作った fa で、妖術が 999 ダメージになるバグを直す。\n"
+    menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
+                          "ストーリーを既に始めていて、ほかのランダマイザーで作った fa からこの 3gx に移った人向け。\n"
+                          "妖術が 999 ダメージになるバグを直す（属性ダメージの欄の種類だけを書き換える）。\n"
                           "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
                           "作り直さないので、今のセーブデータのまま遊べる");
 

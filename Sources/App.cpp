@@ -985,7 +985,8 @@ bool Generate() {
     return true;
 }
 
-// 一時的な修正: 前の版（v0.2.21 まで）で作った fa の、属性ダメージの種類だけ直す（999 ダメージのバグ）。
+// 999 ダメージのバグを直す: 属性ダメージの欄の「整数・小数の種類」だけを中身に合わせる。
+// ほかのランダマイザー（または前の版）で作った fa でストーリーを始めていて、この 3gx に移った人のため。
 // ランダム化の中身は変えないので、遊んでいたセーブデータはそのまま使える。
 // 戻り値: 1 = 直した / 0 = 直す所が無かった / -1 = 開けない（ゲームが使用中など） / -2 = 失敗
 static int RepairAttrFa(const std::string &path, int &fixed, std::string &error) {
@@ -995,12 +996,20 @@ static int RepairAttrFa(const std::string &path, int &fixed, std::string &error)
     struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{h};
     SdRwFile f(h);
     rnd::Arc0 arc;
-    if (!arc.Open(f, error)) { error = "fa を読めません: " + error; return -2; }
-    const int idx = arc.Find("data/res/character/chara_param_0.03a.cfg.bin");
+    if (!arc.Open(f, error, KeepNames())) { error = "fa を読めません: " + error; return -2; }
+    // 初代は chara_param の一番新しい版（ゲームが使う方）
+    std::string param = "data/res/character/chara_param_0.03a.cfg.bin";
+    if (IsYw1()) {
+        rnd::FileStore fs(arc, nullptr);
+        const std::string n = rnd::Yw1Randomizer::Latest(fs, "data/res/character/", "chara_param");
+        param = n.empty() ? std::string() : "data/res/character/" + n;
+    }
+    const int idx = param.empty() ? -1 : arc.Find(param);
     rnd::Bytes b;
     if (idx < 0 || !arc.ReadFile(idx, b)) { error = "chara_param を読めません"; return -2; }
-    fixed = rnd::FixAttributeTypes(b);
-    if (fixed < 0) { error = "chara_param の形が想定と違うので、直しませんでした"; return -2; }
+    const size_t size = b.size();
+    fixed = IsYw1() ? rnd::Yw1Randomizer::FixAttributeTypes(b) : rnd::FixAttributeTypes(b);
+    if (fixed < 0 || b.size() != size) { error = "chara_param の形が想定と違うので、直しませんでした"; return -2; }
     if (fixed == 0) return 0;
     if (!f.WriteAt(arc.DataOffset() + arc.FileAt(idx).offset, b.data(), b.size())) { error = "SD に書けません"; return -2; }
     return 1;
@@ -1008,7 +1017,8 @@ static int RepairAttrFa(const std::string &path, int &fixed, std::string &error)
 
 void RepairAttributes() {
     if (!(MessageBox("999ダメージバグを直す",
-                     "v0.2.21 までに作った fa の、妖術で 999 ダメージになるバグを直します。\n"
+                     "ほかのランダマイザーで作った fa でストーリーを始めていて、\n"
+                     "この 3gx に移った時の、妖術で 999 ダメージになるバグを直します。\n"
                      "（属性ダメージの欄の「整数・小数の種類」だけを書き換えます）\n\n"
                      "注意: ランダム化された要素（妖怪・ステータス・技・弱点の倍率・\n"
                      "ショップ・宝箱など）はそのままです。作り直さないので、\n"

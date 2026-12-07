@@ -34,6 +34,10 @@ public:
     static std::string Latest(const FileStore &files, const std::string &dir, const std::string &prefix, const char *exclude = nullptr);
     // fa を開く時に名前を残すフォルダ（版の番号の付いた名前で探すので）
     static const std::vector<std::string> &KeepNames();
+    // 「999ダメージバグを直す」: chara_param の属性ダメージ（18〜23 番目）の欄の種類を、中身に合わせる。
+    // 中身が 0〜100 の整数なら整数の欄、それ以外（小数の中身）なら小数の欄。大きさは変わらない。
+    // 直した妖怪の数（形が違えば -1）
+    static int FixAttributeTypes(Bytes &param);
 
 private:
     struct Doc {

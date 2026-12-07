@@ -80,6 +80,29 @@ const std::vector<std::string> &Yw1Randomizer::KeepNames() {
     return k;
 }
 
+int Yw1Randomizer::FixAttributeTypes(Bytes &param) {
+    CfgDoc doc;
+    std::string e;
+    if (!doc.Parse(param, e) || !doc.CheckChildren("CHARA_PARAM_INFO_BEGIN", "CHARA_PARAM_INFO", pCount, e)) return -1;
+    int fixed = 0;
+    for (size_t i : doc.Children("CHARA_PARAM_INFO_BEGIN", "CHARA_PARAM_INFO")) {
+        CfgDoc::Ent &p = doc.ents[i];
+        bool changed = false;
+        for (size_t a = pAttr; a < pAttr + 6; a++) {
+            if (p.types[a] != 1 && p.types[a] != 2) return -1;   // 文字の欄なら形が違う
+            // 元のゲームは整数の欄に 0・1・3、小数の欄に 0.5 など。小数 0.0001 以上の中身は 100 より大きい
+            const uint8_t want = p.vals[a] <= 100 ? 1 : 2;
+            if (p.types[a] != want) { p.types[a] = want; changed = true; }
+        }
+        fixed += changed ? 1 : 0;
+    }
+    if (fixed == 0) return 0;
+    Bytes out = doc.Save();
+    if (out.size() != param.size()) return -1;   // 大きさが変わるなら直さない（その場で書くので）
+    param.swap(out);
+    return fixed;
+}
+
 bool Yw1Randomizer::Open(Doc &d, const std::string &dir, const std::string &prefix, const char *what, std::string &error, const char *exclude) {
     const std::string name = Latest(*_files, dir, prefix, exclude);
     if (name.empty()) { error = std::string(what) + "のファイルが fa にありません（" + dir + prefix + "…）"; return false; }
