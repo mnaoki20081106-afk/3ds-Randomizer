@@ -3,6 +3,7 @@
 // Luma の LayeredFS の場所（/luma/titles/<タイトルID>/romfs/yw2_a.fa）へ書き出す。最後に再起動を聞く。
 #include "App.hpp"
 #include <3ds.h>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <cstdio>
@@ -989,16 +990,16 @@ struct OriginalFa {
         if (baseH) FSFILE_Close(baseH);
         if (updH) FSFILE_Close(updH);
     }
-    bool Open(std::string &error) {
+    bool Open(std::string &error, const std::vector<std::string> &keep = {"data/res/shop/"}) {
         u64 bo = 0, bs = 0, uo = 0, us = 0;
         if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, bo, bs)) { error = "ゲームの RomFS から yw2_a.fa を読めません"; return false; }
         hasUpdate = R_SUCCEEDED(OpenUpdateRomfs(updH)) && FindFa(updH, uo, us);
         if (!hasUpdate && updH) { FSFILE_Close(updH); updH = 0; }
         baseSrc.reset(new RomfsSource(baseH, bo, bs));
-        if (!base.Open(*baseSrc, error)) { error = "本体の fa: " + error; return false; }
+        if (!base.Open(*baseSrc, error, keep)) { error = "本体の fa: " + error; return false; }
         if (hasUpdate) {
             updSrc.reset(new RomfsSource(updH, uo, us));
-            if (!update.Open(*updSrc, error)) { error = "更新データの fa: " + error; return false; }
+            if (!update.Open(*updSrc, error, keep)) { error = "更新データの fa: " + error; return false; }
         }
         return true;
     }
@@ -1470,6 +1471,95 @@ bool RemoveGenerated() {
     }
     Reboot::AskAndReboot("消しました。元のゲームに戻すには起動し直します。");
     return true;
+}
+
+// テスト: 名前の表を書き出す（日本語名の解析用。押した時だけ SD に書く）
+// 名前の表らしいフォルダ（text・msg を含むもの）と、ID と名前を結び付ける表のフォルダ（character・battle・skill・item）の
+// ファイルを、元の fa（本体・更新データ）から text_dump/ に写す。全フォルダの一覧も list.txt に書く
+void DumpTextEntry(MenuEntry *) {
+    if (!(MessageBox("名前の表を書き出す",
+                     "日本語の名前を解析するため、ゲームの fa から名前の表などを\n" + std::string(kPluginDir) +
+                         "/text_dump/\nに写します（数 MB・少し時間がかかります）。\nよろしいですか？",
+                     DialogType::DialogYesNo))()) return;
+    std::string text, error;
+    {
+        SlotSession session;
+        if (!session.ok) { MessageBox("SD を開けません")(); return; }
+        // 1 回目: フォルダの一覧から、写すフォルダを決める
+        std::vector<std::string> pick, folders;
+        {
+            OriginalFa probe;
+            if (!probe.Open(error)) { MessageBox("書き出せません", error)(); return; }
+            folders = probe.base.Folders();
+            if (probe.hasUpdate)
+                for (const std::string &d : probe.update.Folders()) folders.push_back(d);
+        }
+        for (const std::string &d : folders) {
+            if (d.find("/map/") != std::string::npos) continue;
+            const bool want = d.find("text") != std::string::npos || d.find("msg") != std::string::npos ||
+                              d == "data/res/character/" || d == "data/res/battle/" || d == "data/res/skill/" || d == "data/res/item/";
+            if (want && std::find(pick.begin(), pick.end(), d) == pick.end()) pick.push_back(d);
+        }
+        const std::string root = std::string(kPluginDir) + "/text_dump";
+        SdMakeDirs(root);
+        std::string list = "# 3ds-Randomizer " + std::string(PLUGIN_VERSION) + " 名前の表の書き出し\n# 写したフォルダ\n";
+        for (const std::string &d : pick) list += d + "\n";
+        // 2 回目: 選んだフォルダの名前を残して開き、ファイルを写す
+        OriginalFa orig;
+        if (!orig.Open(error, pick)) { MessageBox("書き出せません", error)(); return; }
+        static u8 buf[32 * 1024];
+        unsigned files = 0, skipped = 0;
+        u64 bytes = 0;
+        auto dump = [&](rnd::Arc0 &a, const char *tag) {
+            list += std::string("\n# ") + tag + Utils::Format("（%u ファイル）\n", unsigned(a.FileCount()));
+            for (const std::string &d : pick) {
+                for (const std::string &n : a.ListFolder(d)) {
+                    const int i = a.Find(d + n);
+                    if (i < 0) continue;
+                    const u32 size = a.FileAt(i).size;
+                    list += Utils::Format("%s%s\t%lu\n", d.c_str(), n.c_str(), (unsigned long)size);
+                    if (size > (8u << 20) || bytes + size > (96ull << 20)) { skipped++; continue; }   // 大きすぎるものは写さない
+                    const std::string dir = root + "/" + tag + "/" + d.substr(0, d.size() - 1);
+                    SdMakeDirs(dir);
+                    const std::string path = dir + "/" + n;
+                    SdDelete(path);
+                    Handle h;
+                    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { skipped++; continue; }
+                    bool ok = true;
+                    for (u32 pos = 0; ok && pos < size;) {
+                        const u32 k = size - pos < sizeof buf ? size - pos : u32(sizeof buf);
+                        u32 w = 0;
+                        ok = a.ReadRange(i, pos, buf, k) && R_SUCCEEDED(FSFILE_Write(h, &w, pos, buf, k, 0)) && w == k;
+                        pos += k;
+                    }
+                    FSFILE_Close(h);
+                    if (!ok) { SdDelete(path); skipped++; continue; }
+                    files++;
+                    bytes += size;
+                }
+            }
+        };
+        dump(orig.base, "base");
+        if (orig.hasUpdate) dump(orig.update, "update");
+        list += "\n# 全部のフォルダ\n";
+        std::sort(folders.begin(), folders.end());
+        folders.erase(std::unique(folders.begin(), folders.end()), folders.end());
+        for (const std::string &d : folders) list += d + "\n";
+        {   // libctru の SD 操作で書く（CTRPF の File とは混ぜない）
+            const std::string lp = root + "/list.txt";
+            SdDelete(lp);
+            Handle h;
+            if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, lp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+                u32 w = 0;
+                FSFILE_Write(h, &w, 0, list.data(), u32(list.size()), 0);
+                FSFILE_Close(h);
+            }
+        }
+        text = Utils::Format("%u ファイル（%llu KB）を写しました", files, (unsigned long long)(bytes >> 10)) +
+               (skipped ? Utils::Format("\n写さなかったもの: %u（大きすぎる・書けない）", skipped) : std::string()) +
+               "\n場所: " + root + "\nフォルダごと zip にして送ってください";
+    }
+    MessageBox("名前の表を書き出す", text)();
 }
 
 // テスト: fa の表を調べる（保存・検索で「fa にありません」が出る時の原因を見る。SD には何も書かない）

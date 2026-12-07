@@ -82,6 +82,8 @@ static void InitMenu(PluginMenu &menu) {
     *test += new MenuEntry("fa の表を調べる", nullptr, App::FaTablesEntry,
                            "元の fa と SD の fa の表（ファイル数・名前表の読み方・主なファイルが見つかるか）を表示する。\n"
                            "保存や検索で「fa にありません」と出る時に、その画面を送ってください");
+    *test += new MenuEntry("名前の表を書き出す", nullptr, App::DumpTextEntry,
+                           "日本語の名前の解析用。ゲームの fa から名前の表などを\n/luma/plugins/0004000000155100/text_dump/ に写す（押した時だけ）");
     *test += new MenuEntry("空きメモリを見る", nullptr, App::MemoryEntry, "プラグインが今使える空きメモリ（ヒープ）を表示する");
     *test += new MenuEntry("再起動テスト", nullptr, Reboot::TestEntry,
                            "確認ダイアログを出して、はいなら HOME メニューに戻る（fa を作った後に使う処理）");

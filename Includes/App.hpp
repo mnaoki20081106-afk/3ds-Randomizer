@@ -65,5 +65,6 @@ namespace App {
     void RemoveEntry(CTRPluginFramework::MenuEntry *entry);
     void MemoryEntry(CTRPluginFramework::MenuEntry *entry);
     void FaTablesEntry(CTRPluginFramework::MenuEntry *entry);
+    void DumpTextEntry(CTRPluginFramework::MenuEntry *entry);
 } // namespace App
 } // namespace SW
