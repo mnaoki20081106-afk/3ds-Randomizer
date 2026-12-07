@@ -13,6 +13,7 @@
 #include <cstring>
 #include <ctime>
 #include "Arc0.hpp"
+#include "Arc0Walk.hpp"
 #include "Xpck.hpp"
 #include "Game.hpp"
 #include "JpNames.hpp"
@@ -1558,101 +1559,129 @@ int DumpPriority(const std::string &d, bool &map) {
     return -1;
 }
 
-bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::string &error) {
-    const char *tag = update ? "update" : "base";
-    auto open = [&](Handle &h, u64 &off, u64 &size) {
-        h = 0;
-        if (R_FAILED(update ? OpenUpdateRomfs(h) : OpenOwnRomfs(h))) return false;
-        bool found = false;
-        ForEachRootFile(h, [&](const std::string &n, u64 o, u64 sz) {
-            if (n != faName) return true;
-            off = o; size = sz; found = true;
-            return false;
-        });
-        if (!found) { FSFILE_Close(h); h = 0; }
-        return found;
-    };
-    const std::string label = std::string(tag) + "/" + faName;
-    // 1 回目: フォルダを見て、写すフォルダを決める（名前は覚えない）
-    std::vector<std::string> pick[4];
-    {
-        Handle h;
-        u64 off = 0, size = 0;
-        if (!open(h, off, size)) { error = label + " を開けません"; return false; }
-        struct C { Handle h; ~C() { FSFILE_Close(h); } } c{h};
-        RomfsSource src(h, off, size);
-        rnd::Arc0 a;
-        st.prog->Step(label + " のフォルダを調べています");
-        ui::ReleaseCanvasBuffers();   // 絵のバッファ（約 190KB）を返してから開く（メモリが細切れにならないように）
-        if (!a.Open(src, error, {})) { error = label + ": " + error; return false; }
-        const std::string head = "# " + label + Utils::Format("（%u ファイル）\n", unsigned(a.FileCount()));
-        st.folders->Write(head.data(), head.size());
-        a.ForEachFolder([&](const char *dir) {
-            const std::string d = dir;
-            st.folders->Write(d.data(), d.size());
-            st.folders->Write("\n", 1);
-            bool map = false;
-            const int p = DumpPriority(d, map);
-            if (p >= 0) pick[p].push_back(d);
-        });
+// SD の一時ファイル（fa の表を展開して置く）。後ろに足して読み直す。消すのはこのオブジェクトが消える時
+class SdTempFile : public rnd::TempFile {
+public:
+    explicit SdTempFile(const std::string &path) : _path(path), _buf(16 * 1024) {
+        SdDelete(path);
+        if (R_FAILED(FSUSER_OpenFile(&_h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ | FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) _h = 0;
     }
-    // 2 回目以降: 写すフォルダの名前だけ残して開く（マップは数が多いので別に開く）
-    auto copyPass = [&](const std::vector<std::string> &dirs, bool mapPass) -> bool {
-        if (dirs.empty()) return true;
-        Handle h;
-        u64 off = 0, size = 0;
-        if (!open(h, off, size)) { error = label + " を開けません"; return false; }
-        struct C { Handle h; ~C() { FSFILE_Close(h); } } c{h};
-        RomfsSource src(h, off, size);
-        rnd::Arc0 a;
-        ui::ReleaseCanvasBuffers();
-        if (!a.Open(src, error, dirs)) { error = label + ": " + error; return false; }
-        size_t total = 0, done = 0;
-        for (const std::string &d : dirs) total += a.ListFolder(d).size();
-        for (const std::string &d : dirs) {
-            const std::string outDir = st.root + "/" + label + "/" + d.substr(0, d.size() - 1);
-            const std::string m = mapPass ? d.substr(13, d.size() - 14) : std::string();   // マップの名前
-            for (const std::string &n : a.ListFolder(d)) {
-                st.prog->Files(done++, total, label + "/" + d + n);
-                const int i = a.Find(d + n);
-                if (i < 0) continue;
-                const u32 fsize = a.FileAt(i).size;
-                auto rd = [&](u32 pos, void *buf, u32 k) { return a.ReadRange(i, pos, buf, k); };
-                if (!mapPass) {
-                    const bool ok = DumpWrite(st, outDir, n, fsize, rd);
-                    const std::string l = Utils::Format("%s/%s%s\t%lu\t%s\n", label.c_str(), d.c_str(), n.c_str(), (unsigned long)fsize, ok ? "copied" : "-");
-                    st.list->Write(l.data(), l.size());
-                    continue;
-                }
-                // マップ: 敵の表・宝箱の表だけ。<マップ>.pck は中を見る
-                auto wanted = [&](const std::string &x) { return x.compare(0, m.size() + 4, m + "_enc") == 0 || x.compare(0, m.size() + 5, m + "_tbox") == 0; };
-                if (wanted(n)) {
-                    const bool ok = DumpWrite(st, outDir, n, fsize, rd);
-                    const std::string l = Utils::Format("%s/%s%s\t%lu\t%s\n", label.c_str(), d.c_str(), n.c_str(), (unsigned long)fsize, ok ? "copied" : "-");
-                    st.list->Write(l.data(), l.size());
-                } else if (n == m + ".pck") {
-                    const bool ok = rnd::XpckList([&](size_t o, void *buf, size_t k) { return a.ReadRange(i, o, buf, k); }, fsize,
-                        [&](const std::string &inner, const rnd::XpckEntry &e) {
-                            if (!wanted(inner)) return true;
-                            const bool w = e.offset != SIZE_MAX &&
-                                           DumpWrite(st, outDir + "/" + n, inner, u32(e.size), [&](u32 pos, void *buf, u32 k) { return a.ReadRange(i, e.offset + pos, buf, k); });
-                            const std::string l = Utils::Format("%s/%s%s/%s\t%lu\t%s\n", label.c_str(), d.c_str(), n.c_str(), inner.c_str(), (unsigned long)e.size, w ? "copied" : "-");
-                            st.list->Write(l.data(), l.size());
-                            return true;
-                        });
-                    if (!ok) { const std::string l = label + "/" + d + n + "\tpck を読めません\n"; st.list->Write(l.data(), l.size()); }
-                }
-            }
+    ~SdTempFile() override {
+        if (_h) FSFILE_Close(_h);
+        SdDelete(_path);
+    }
+    bool Ok() const { return _h != 0; }
+    bool Append(const void *data, size_t n) override {
+        const u8 *p = static_cast<const u8 *>(data);
+        while (n > 0) {
+            const size_t k = _buf.size() - _used < n ? _buf.size() - _used : n;
+            std::memcpy(_buf.data() + _used, p, k);
+            _used += k;
+            p += k;
+            n -= k;
+            if (_used == _buf.size() && !Flush()) return false;
         }
         return true;
-    };
-    // 名前を残すフォルダが多いとメモリが足りないので、150 フォルダずつ開き直す
-    for (int p = 0; p < 4; p++) {
-        for (size_t at = 0; at < pick[p].size(); at += 150) {
-            const size_t end = at + 150 < pick[p].size() ? at + 150 : pick[p].size();
-            st.prog->Step(label + Utils::Format(p == 3 ? " のマップを写しています（%u/%u）" : " を写しています（%u/%u）", unsigned(end), unsigned(pick[p].size())));
-            if (!copyPass(std::vector<std::string>(pick[p].begin() + at, pick[p].begin() + end), p == 3)) return false;
+    }
+    bool Read(uint64_t off, void *buf, size_t n) override {
+        if (off + n > Size() || !Flush()) return false;
+        u8 *p = static_cast<u8 *>(buf);
+        while (n > 0) {
+            u32 got = 0;
+            if (R_FAILED(FSFILE_Read(_h, &got, off, p, u32(n))) || got == 0) return false;
+            off += got;
+            p += got;
+            n -= got;
         }
+        return true;
+    }
+    uint64_t Size() override { return _written + _used; }
+
+private:
+    bool Flush() {
+        if (_used == 0) return true;
+        u32 w = 0;
+        if (!_h || R_FAILED(FSFILE_Write(_h, &w, _written, _buf.data(), u32(_used), 0)) || w != _used) return false;
+        _written += _used;
+        _used = 0;
+        return true;
+    }
+    std::string _path;
+    Handle _h = 0;
+    std::vector<u8> _buf;
+    size_t _used = 0;
+    u64 _written = 0;
+};
+
+// fa の表は SD の一時ファイルに少しずつ書き出し、そこから小さく読み直す（表をメモリに置かない。
+// 妖怪ウォッチ3 の yw_a.fa は 56080 ファイル・表を展開すると 1MB を超える）
+bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::string &error) {
+    const char *tag = update ? "update" : "base";
+    const std::string label = std::string(tag) + "/" + faName;
+    Handle h = 0;
+    if (R_FAILED(update ? OpenUpdateRomfs(h) : OpenOwnRomfs(h))) { error = label + " を開けません"; return false; }
+    struct C { Handle h; ~C() { FSFILE_Close(h); } } c{h};
+    u64 off = 0, size = 0;
+    bool found = false;
+    ForEachRootFile(h, [&](const std::string &n, u64 o, u64 sz) {
+        if (n != faName) return true;
+        off = o; size = sz; found = true;
+        return false;
+    });
+    if (!found) { error = label + " を開けません"; return false; }
+    RomfsSource src(h, off, size);
+    SdTempFile td(st.root + "/_tmp_dirs.bin"), tf(st.root + "/_tmp_files.bin"), tn(st.root + "/_tmp_names.bin");
+    if (!td.Ok() || !tf.Ok() || !tn.Ok()) { error = label + ": SD に一時ファイルを作れません"; return false; }
+    st.prog->Step(label + " の表を SD に書き出しています");
+    rnd::Arc0Walk w;
+    if (!w.Open(src, td, tf, tn, error)) { error = label + ": " + error; return false; }
+
+    // フォルダの一覧（folders.txt）
+    const std::string head = "# " + label + Utils::Format("（%u ファイル・%d フォルダ）\n", unsigned(w.FileCount()), w.DirCount());
+    st.folders->Write(head.data(), head.size());
+    if (!w.ForEach([&](const std::string &d) {
+            st.folders->Write(d.data(), d.size());
+            st.folders->Write("\n", 1);
+            return false;
+        }, nullptr, error)) { error = label + ": " + error; return false; }
+
+    // 大事なフォルダから順に写す（全部で 96MB まで）
+    auto line = [&](const std::string &path, u32 fsize, bool ok) {
+        const std::string l = Utils::Format("%s/%s\t%lu\t%s\n", label.c_str(), path.c_str(), (unsigned long)fsize, ok ? "copied" : "-");
+        st.list->Write(l.data(), l.size());
+    };
+    for (int p = 0; p < 4; p++) {
+        const bool mapPass = p == 3;
+        st.prog->Step(label + (mapPass ? " のマップを写しています" : Utils::Format(" を写しています（%d/3）", p + 1)));
+        size_t done = 0;
+        const bool ok = w.ForEach([&](const std::string &d) { bool map = false; return DumpPriority(d, map) == p; },
+            [&](const std::string &d, const std::string &n, uint32_t i, uint32_t fsize) {
+                st.prog->Files(done++, w.FileCount(), label + "/" + d + n);
+                const std::string outDir = st.root + "/" + label + "/" + d.substr(0, d.size() - 1);
+                auto rd = [&](u32 pos, void *buf, u32 k) { return w.ReadRange(i, pos, buf, k); };
+                if (!mapPass) {
+                    line(d + n, fsize, DumpWrite(st, outDir, n, fsize, rd));
+                    return true;
+                }
+                // マップ: 敵の表・宝箱の表だけ。<マップ>.pck は中を見る
+                const std::string m = d.substr(13, d.size() - 14);
+                auto wanted = [&](const std::string &x) { return x.compare(0, m.size() + 4, m + "_enc") == 0 || x.compare(0, m.size() + 5, m + "_tbox") == 0; };
+                if (wanted(n)) {
+                    line(d + n, fsize, DumpWrite(st, outDir, n, fsize, rd));
+                } else if (n == m + ".pck") {
+                    const bool okp = rnd::XpckList([&](size_t o, void *buf, size_t k) { return w.ReadRange(i, o, buf, k); }, fsize,
+                        [&](const std::string &inner, const rnd::XpckEntry &e) {
+                            if (!wanted(inner)) return true;
+                            const bool wr = e.offset != SIZE_MAX &&
+                                            DumpWrite(st, outDir + "/" + n, inner, u32(e.size), [&](u32 pos, void *buf, u32 k) { return w.ReadRange(i, e.offset + pos, buf, k); });
+                            line(d + n + "/" + inner, u32(e.size), wr);
+                            return true;
+                        });
+                    if (!okp) { const std::string l = label + "/" + d + n + "\tpck を読めません\n"; st.list->Write(l.data(), l.size()); }
+                }
+                return true;
+            }, error);
+        if (!ok) { error = label + ": " + error; return false; }
     }
     return true;
 }
