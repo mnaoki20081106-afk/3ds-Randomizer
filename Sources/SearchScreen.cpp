@@ -118,31 +118,94 @@ int ListInput(const ui::Input &in, ListView &v, int count, Repeat &up, Repeat &d
     return 0;
 }
 
-// 値を選ぶ。選んだら index を変えて true
+// 探す時の比べ方: カタカナはひらがなにそろえる（「ふしぎ」で「フシギ」も当たる）
+std::string Fold(const std::string &s) {
+    std::string o;
+    o.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const u8 c = u8(s[i]);
+        if (c == 0xE3 && i + 2 < s.size()) {
+            u32 cp = ((c & 0x0F) << 12) | ((u8(s[i + 1]) & 0x3F) << 6) | (u8(s[i + 2]) & 0x3F);
+            if (cp >= 0x30A1 && cp <= 0x30F6) cp -= 0x60;
+            o += char(0xE0 | (cp >> 12)); o += char(0x80 | ((cp >> 6) & 0x3F)); o += char(0x80 | (cp & 0x3F));
+            i += 3;
+            continue;
+        }
+        o += s[i++];
+    }
+    return o;
+}
+
+// 値を選ぶ。選んだら index を変えて true。canFind: Y で名前の一部から探せる（数が多い一覧）
 bool PickValue(const std::string &title, const std::string &help, const std::vector<std::string> &labels,
-               const std::vector<std::string> &right, int &index) {
+               const std::vector<std::string> &right, int &index, bool canFind) {
+    std::string find;               // 探している文字（空 = 全部）
+    std::vector<int> shown;         // 出している行（labels の番号）
+    std::vector<std::string> sl, sr;
+    auto Filter = [&]() {
+        shown.clear(); sl.clear(); sr.clear();
+        const std::string f = Fold(find);
+        for (int i = 0; i < int(labels.size()); i++) {
+            if (!f.empty() && Fold(labels[i]).find(f) == std::string::npos) continue;
+            shown.push_back(i);
+            sl.push_back(labels[i]);
+            sr.push_back(right[i]);
+        }
+    };
+    Filter();
     ListView v;
     v.focus = index;
-    v.Clamp(int(labels.size()));
+    v.Clamp(int(sl.size()));
     Repeat up, down;
     ui::Redraw rd;
     for (;;) {
         const ui::Input in = ui::Input::Poll();
         bool changed = false;
-        const int r = ListInput(in, v, int(labels.size()), up, down, changed);
+        if (canFind && (in.pressed & Key::Y)) {
+            Keyboard kb("名前の一部を入れてください（ひらがな・カタカナどちらでも）");
+            std::string s = find;
+            if (kb.Open(s, find) >= 0) {
+                find = s;
+                Filter();
+                v = ListView();
+            }
+            rd.Mark();
+            ui::EndFrame();
+            continue;
+        }
+        if (canFind && (in.pressed & Key::X) && !find.empty()) {
+            find.clear();
+            Filter();
+            v = ListView();
+            for (int k = 0; k < int(shown.size()); k++) if (shown[k] == index) v.focus = k;
+            v.Clamp(int(sl.size()));
+            rd.Mark();
+        }
+        const int r = ListInput(in, v, int(sl.size()), up, down, changed);
         if (r < 0) return false;
-        if (r > 0) { index = v.focus; return true; }
+        if (r > 0) { index = shown[v.focus]; return true; }
         if (changed) rd.Mark();
         if (rd.Need()) {
             Canvas top(400, 240, true);
             TopHeader(top, title);
             TopLines(top, 34, help, pal::Text);
+            int y = 96;
+            if (canFind) {
+                top.Text(14, y, ui::FitText(find.empty() ? std::string("Y で名前の一部から探せます")
+                                                         : Utils::Format("「%s」で探しています: %u 件", find.c_str(), unsigned(sl.size())), 374),
+                         find.empty() ? pal::TextDim : pal::Accent);
+                y += 22;
+            }
             top.Text(14, 150, ui::FitText("今: " + labels[index < int(labels.size()) ? index : 0], 374), pal::Green);
-            top.Text(14, 172, ui::FitText("選んでいるもの: " + labels[v.focus], 374), pal::Focus);
-            top.Text(12, 218, "↑↓選ぶ ←→/L/Rページ A決める B戻る", pal::TextDim);
+            if (!sl.empty()) top.Text(14, 172, ui::FitText("選んでいるもの: " + sl[v.focus], 374), pal::Focus);
+            else top.Text(14, 172, "当てはまる名前がありません", Rgb{230, 120, 120});
+            top.Text(12, 218, canFind ? (find.empty() ? "↑↓選ぶ ←→ページ A決める Y探す B戻る" : "↑↓選ぶ ←→ページ A決める Y探し直す X全部出す B戻る")
+                                      : "↑↓選ぶ ←→/L/Rページ A決める B戻る", pal::TextDim);
             top.Present(OSD::GetTopScreen());
             Canvas c(320, 240);
-            DrawList(c, title, labels, right, v, index, "B 戻る（変えない）");
+            int cur = -1;
+            for (int k = 0; k < int(shown.size()); k++) if (shown[k] == index) cur = k;
+            DrawList(c, title, sl, sr, v, cur, "B 戻る（変えない）");
             c.Present(OSD::GetBottomScreen());
             rd.Done();
         }
@@ -263,7 +326,7 @@ const char *RowHelp(int row) {
     if (row == 0) return "妖怪の種族で絞ります。";
     if (row == 1) return "ランク（E〜S）で絞ります。";
     if (row == 2) return "ノーマル = レアでもレジェンドでもない妖怪。\nレア・レジェンドはランダム化した後の印です。";
-    return "一覧から名前を選びます（ゲームの日本語名）。\n今の条件で当てはまる妖怪がいる名前だけが、体数つきで出ます。";
+    return "一覧から選びます。\n今の条件で当てはまる妖怪がいるものだけ出ます。";
 }
 
 struct Search {
@@ -308,7 +371,7 @@ struct Search {
         int index = 0;
         const std::string cur = KeyOfQuery(q, row);
         for (size_t i = 0; i < c.keys.size(); i++) if (c.keys[i] == cur) index = int(i);
-        if (PickValue(std::string(RowName(row)) + "を選ぶ", RowHelp(row), c.labels, right, index)) SetFromKey(q, row, c.keys[index]);
+        if (PickValue(std::string(RowName(row)) + "を選ぶ", RowHelp(row), c.labels, right, index, row >= 3)) SetFromKey(q, row, c.keys[index]);
     }
     // ←→ で値を順に変える（種族・ランク・レアリティだけ。名前の一覧は A で開く）
     void Cycle(int row, int dir) {
@@ -328,11 +391,12 @@ struct Search {
         top.Text(14, 48, Utils::Format("当てはまる妖怪: %u 体（全部で %u 体）", unsigned(hits.size()), unsigned(total)),
                  hits.empty() ? Rgb{230, 120, 120} : pal::Green);
         // 当てはまる妖怪の先頭（ここまで見れば足りることも多い）
+        // 説明（下の 2 行）と重ならないように、先頭 5 体と「ほか」まで（70〜155）
         int y = 70;
-        for (size_t i = 0; i < hits.size() && i < 6; i++, y += 17)
+        for (size_t i = 0; i < hits.size() && i < 5; i++, y += 17)
             top.Text(20, y, ui::FitText(labels[i] + "  " + right[i], 366), pal::TextDim);
-        if (hits.size() > 6) top.Text(20, y, Utils::Format("ほか %u 体…", unsigned(hits.size() - 6)), pal::TextDim);
-        top.Text(14, 180, ui::FitText(std::string(RowName(focus)) + ": " + RowHelp(focus), 374), pal::Accent);
+        if (hits.size() > 5) top.Text(20, y, Utils::Format("ほか %u 体…", unsigned(hits.size() - 5)), pal::TextDim);
+        TopLines(top, 178, std::string(RowName(focus)) + ": " + RowHelp(focus), pal::Accent, 17, 195);
         top.Text(12, 218, "↑↓選ぶ ←→変える A一覧 Y消す X全部消す START結果 B閉じる", pal::TextDim);
         top.Present(OSD::GetTopScreen());
     }
