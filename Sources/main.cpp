@@ -52,8 +52,8 @@ static void RandomizerEntry(MenuEntry *entry) {
 
 // 共通: テストの残りと CTRPF設定（ランダム化にまだ対応していないゲームでも出す）
 static void AddCommon(PluginMenu &menu, MenuFolder *test) {
-    *test += new MenuEntry("名前の表を書き出す", nullptr, App::DumpTextEntry,
-                           "解析用。ゲームの fa から表のファイルを text_dump/ に写す（3gx と同じ場所・押した時だけ）");
+    *test += new MenuEntry("fa を書き出す", nullptr, App::DumpTextEntry,
+                           "解析用。ゲームの fa をそのまま text_dump/ に写す（3gx と同じ場所・押した時だけ。途中で止まっても続きから）");
     *test += new MenuEntry("空きメモリを見る", nullptr, App::MemoryEntry, "プラグインが今使える空きメモリ（ヒープ）を表示する");
     *test += new MenuEntry("再起動テスト", nullptr, Reboot::TestEntry,
                            "確認ダイアログを出して、はいなら HOME メニューに戻る（fa を作った後に使う処理）");
@@ -67,7 +67,7 @@ static void AddCommon(PluginMenu &menu, MenuFolder *test) {
 
 // ランダム化にまだ対応していないゲーム（妖怪ウォッチ・妖怪ウォッチ3）: 解析用の機能だけ
 static void InitPreparingMenu(PluginMenu &menu) {
-    AddCommon(menu, new MenuFolder("テスト", "このゲームのランダム化は準備中です。解析のため「名前の表を書き出す」の結果を送ってください"));
+    AddCommon(menu, new MenuFolder("テスト", "このゲームのランダム化は準備中です。解析のため「fa を書き出す」で写した fa を送ってください"));
 }
 
 static void InitMenu(PluginMenu &menu) {

@@ -15,7 +15,7 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
 | 妖怪ウォッチ3 スキヤキ | `00040000001AF400` | 準備中（テストの機能だけ） |
 
 準備中のゲームは、[Tiniifan/YKWrandomizer](https://github.com/Tiniifan/YKWrandomizer)（MIT）の YW1・YW3 の処理を、日本版の表と照らし合わせてから移す予定です。
-解析のため「テスト → 名前の表を書き出す」で、RomFS の fa を全部開いて表のファイルを `text_dump/` に写せます（`romfs.txt` = RomFS の一覧、`folders.txt` = 全部のフォルダ、`list.txt` = 写したファイル）。ゲームの中でランダム化した `yw2_a.fa` を作り、Luma の LayeredFS の場所に置くので、ゲームを起動し直せばそのまま遊べます。
+解析のため「テスト → fa を書き出す」で、RomFS の fa をそのまま `text_dump/<base|update>/` に写せます（`romfs.txt` = RomFS の一覧。途中で止まっても続きから写す）。ゲームの中でランダム化した `yw2_a.fa` を作り、Luma の LayeredFS の場所に置くので、ゲームを起動し直せばそのまま遊べます。
 
 ## 使い方
 

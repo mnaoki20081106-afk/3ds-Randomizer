@@ -1,7 +1,6 @@
 // PC 用テスト: fa を読み、1 ファイルを差し替えて書き出し、読み直して確かめる
 #include <cstdio>
 #include "Arc0.hpp"
-#include "Arc0Walk.hpp"
 
 using namespace rnd;
 struct FileSource : Source {
@@ -57,49 +56,6 @@ static int SameAsFull(const char *path, const std::vector<std::string> &keep, bo
     return 0;
 }
 
-// 表をメモリに置かずに見る（一時ファイルに書いて読み直す）。大きなメモリを 1 回も頼まない。結果は Arc0 と同じ
-struct MemTemp : TempFile {
-    Bytes b;
-    bool Append(const void *p, size_t n) override { b.insert(b.end(), (const uint8_t *)p, (const uint8_t *)p + n); return true; }
-    bool Read(uint64_t o, void *p, size_t n) override { if (o + n > b.size()) return false; std::memcpy(p, b.data() + o, n); return true; }
-    uint64_t Size() override { return b.size(); }
-};
-static int WalkSame(const char *path, bool zlib) {
-    std::string err;
-    FileSource s1(path), s2(path);
-    MemTemp d, f, n;
-    Arc0Walk w;
-    size_t asked = 0;
-    static size_t *gA;
-    gA = &asked;
-    MemCheck() = [](size_t k) { (void)k; ++*gA; return true; };
-    if (!w.Open(s1, d, f, n, err)) std::printf("walk: %s\n", err.c_str());
-    CHECK(err.empty());
-    MemCheck() = nullptr;
-    CHECK(asked == 0 || zlib);   // zlib の表だけは圧縮分をまとめて読む
-    Arc0 a;
-    std::vector<std::string> all;
-    {
-        FileSource s3(path);
-        Arc0 t;
-        CHECK(t.Open(s3, err, {}));
-        all = t.Folders();
-    }
-    CHECK(a.Open(s2, err, all));
-    CHECK(w.FileCount() == a.FileCount());
-    size_t seen = 0, skippedDirs = 0;
-    CHECK(w.ForEach([&](const std::string &dir) { if (dir == "data/res/shop/") { skippedDirs++; return false; } return true; },
-                    [&](const std::string &dir, const std::string &name, uint32_t idx, uint32_t size) {
-                        seen++;
-                        if (a.PathOf(int(idx)) != dir + name || a.FileAt(int(idx)).size != size) { std::printf("NG walk %s%s\n", dir.c_str(), name.c_str()); return false; }
-                        Bytes x, y(size);
-                        if (!a.ReadFile(int(idx), x) || (size && !w.ReadRange(idx, 0, y.data(), size)) || x != y) { std::printf("NG walk read %s%s\n", dir.c_str(), name.c_str()); return false; }
-                        return true;
-                    }, err));
-    CHECK(skippedDirs == 1 && seen == a.FileCount() - 2);   // shop の 2 ファイルは見ない
-    return 0;
-}
-
 int main(int argc, char **argv) {
     std::string err;
     const std::string layout = argc > 3 ? argv[3] : "normal";
@@ -107,7 +63,6 @@ int main(int argc, char **argv) {
     if (SameAsFull(argv[1], {"data/res/map/t101d01/"}, streamed) ||
         SameAsFull(argv[1], {"data/res/shop/", "data/res/map/t101d01/", "nothing/"}, streamed) || SameAsFull(argv[1], {}, streamed))
         return 1;
-    if (WalkSame(argv[1], std::string(argv[1]).find("zlib") != std::string::npos)) return 1;
     FileSource src(argv[1]);
     Arc0 a;
     CHECK(a.Open(src, err, {"data/res/map/t101d01/"}));
