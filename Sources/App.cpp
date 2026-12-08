@@ -1010,8 +1010,10 @@ int GeneratedSizeMb() {
 
 bool Generate() {
     Opt();
-    if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個\n初回は 15 分ほど、2 回目からは短時間で終わります\n作った後は再起動で遊べます\nよろしいですか？",
-                                     (unsigned long)g_opt.seed, ChangedCount()), true, true)) {
+    // スキヤキ: 詰み防止は 5 章までしか確かめられていない（元にしたツールと同じ）
+    const char *warn = IsYw3() ? "注意: スキヤキは 6 章以降、ストーリーで詰むおそれがあります\n" : "";
+    if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個\n%s初回は 15 分ほど、2 回目からは短時間で終わります\n作った後は再起動で遊べます\nよろしいですか？",
+                                     (unsigned long)g_opt.seed, ChangedCount(), warn), true, true)) {
         ui::UiMessage("生成をやめました");
         ui::RestoreMenuScreens();
         return false;
