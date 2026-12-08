@@ -1016,7 +1016,7 @@ void Yw3Randomizer::WriteLog(const std::function<void(const char *)> &out) const
     auto Yk = [&](uint32_t id) { return YokaiNameFor(_names, GameKind::YW3, id); };
     auto Nm = [&](NameKind k, uint32_t id) { return NameFor(_names, GameKind::YW3, k, id); };
     static char buf[1024];   // スタックには置かない
-    std::snprintf(buf, sizeof buf, "シード: %u\n\n", unsigned(_rng.Seed()));
+    std::snprintf(buf, sizeof buf, "Random seed: %u\n\n", unsigned(_rng.Seed()));
     out(buf);
     static const char *const kKind[] = {"", "レジェンド", "レジェンドミステリー", "パイオニア"};
     for (size_t j = 0; j < _legendNotes.size(); j++) {
@@ -1025,7 +1025,7 @@ void Yw3Randomizer::WriteLog(const std::function<void(const char *)> &out) const
         out((note + "\n").c_str());
     }
     for (const std::string &n : _notes) { out(n.c_str()); out("\n"); }
-    out("\n妖怪:\n");
+    out("\nYo-kai Information:\n");
     for (size_t i = 0; i < _yokais.size(); i++) {
         const Yokai &y = _yokais[i];
         const Extra &x = _extra[i];
@@ -1048,12 +1048,12 @@ void Yw3Randomizer::WriteLog(const std::function<void(const char *)> &out) const
             out(buf);
         }
     }
-    out("\n進化:\n");
+    out("\nEvolution Information:\n");
     for (const Evolution &e : _evolutions) {
         std::snprintf(buf, sizeof buf, "- %s -> %s (Lv %d)\n", Yk(e.base).c_str(), Yk(e.evolveTo).c_str(), e.level);
         out(buf);
     }
-    out("\n合体:\n");
+    out("\nFusion Information:\n");
     for (const Fusion &f : _fusions) {
         if (f.baseIsItem || f.evolveToIsItem) continue;
         std::snprintf(buf, sizeof buf, "- %s + %s -> %s\n", Yk(f.base).c_str(),

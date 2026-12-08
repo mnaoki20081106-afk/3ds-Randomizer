@@ -436,7 +436,7 @@ std::string RootFaList(Handle fh) {
         if (name.size() > 3 && name.compare(name.size() - 3, 3, ".fa") == 0) names += (names.empty() ? "" : " ") + name;
         return names.size() < 200;
     });
-    return names.empty() ? std::string() : "\n見つかったデータ: " + names;
+    return names.empty() ? std::string() : "\nRomFS にある fa: " + names;
 }
 
 Result OpenOwnRomfs(Handle &fh) {
@@ -523,6 +523,8 @@ private:
             top.Text(16, 74, ui::FitText(_step, 368), ui::pal::Text);
             if (_total) top.Text(16, 106, Utils::Format("%llu / %llu MB", _done >> 20, _total >> 20), ui::pal::Text);
             if (!left.empty()) top.Text(16, 128, left, ui::pal::TextDim);
+            top.Text(16, 160, Utils::Format("空きメモリ: %u KB（生成中の最小 %u KB）", unsigned(_free >> 10), unsigned(g_minFree >> 10)),
+                     ui::pal::TextDim);
             top.Text(16, 196, Utils::Format("経過 %u 分 %02u 秒", sec / 60, sec % 60), ui::pal::TextDim);
             top.Text(16, 216, "終わるまで電源を切ったり SD を抜いたりしないでください", ui::pal::TextDim);
             top.Present(OSD::GetTopScreen());
@@ -548,7 +550,7 @@ private:
         }
     }
     u64 _start, _last = 0, _writeStart = 0;
-    std::string _title = "3ds-Randomizer  ランダム化しています";
+    std::string _title = "3ds-Randomizer  fa を作っています";
     std::string _phase, _step;
     u64 _done = 0, _total = 0;
     int _lo = 0, _hi = 0, _sub = 0, _overall = 0, _decile = -1;
@@ -625,14 +627,14 @@ void SaveText(const char *path, const std::string &text) {
 // 生成の本体。fsInit 済み・SD を開いた状態で呼ぶ
 bool DoGenerate(std::string &error, std::string &report) {
     Progress prog;
-    prog.SetPhase("1/4 ゲームのデータを読んでいます", 0, 10);
-    prog.Step("");
+    prog.SetPhase("1/4 元の fa を開いています", 0, 10);
+    prog.Step("ゲームの RomFS");
 
     Handle baseH = 0, updH = 0;
     u64 baseOff = 0, baseSize = 0, updOff = 0, updSize = 0;
     if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, baseOff, baseSize)) {
         if (baseH) FSFILE_Close(baseH);
-        error = "ゲームのデータを読めません" + RootFaList(baseH);
+        error = std::string("ゲームの RomFS から ") + FaName() + " を読めません" + RootFaList(baseH);
         return false;
     }
     // 更新データ（Ver1.1 以降）の fa。ゲームは同じファイルなら更新データ側を読むので、これが読めないとランダム化が効かない
@@ -647,7 +649,7 @@ bool DoGenerate(std::string &error, std::string &report) {
             : Utils::Format("更新データを読めません (0x%08lX)\n更新データを入れている場合、本体分だけでは\nランダム化が効きません。本体分だけで作りますか？", (unsigned long)updRc);
         if (!ui::UiMessage(q, true, false)) {
             if (baseH) FSFILE_Close(baseH);
-            error = "更新データを読めないのでやめました";
+            error = "更新データの fa が読めないのでやめました";
             return false;
         }
     }
@@ -672,8 +674,8 @@ bool DoGenerate(std::string &error, std::string &report) {
             FSFILE_Close(h);
         }
         if (same) {
-            error = "前に作ったランダム化のデータが読まれているようです。\n"
-                    "「ランダム化をやめる」で消してから、ゲームを起動し直してください";
+            error = "元の fa の代わりに、SD の生成済み fa が読まれているようです。\n"
+                    "「生成した fa を消す」で消してから、ゲームを起動し直してください";
             return false;
         }
     }
@@ -693,8 +695,8 @@ bool DoGenerate(std::string &error, std::string &report) {
     }
 
     Trace(Utils::Format("  SD: fa %lld / .tmp %lld バイト → %s", (long long)oldBase, (long long)oldTmp, reuse ? "差分を試す" : "丸ごと書く"));
-    prog.SetPhase("1/4 ゲームのデータを読んでいます", 10, 30);
-    prog.Step("");
+    prog.SetPhase("1/4 元の fa を開いています", 10, 30);
+    prog.Step("fa の表を読み込み中");
     rnd::Arc0 base, update;
     // 初代は表の名前に版の番号が付いていて名前で探すので、そのフォルダの名前を残す
     const std::vector<std::string> keep = KeepNames();
@@ -705,7 +707,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     std::unique_ptr<rnd::JoinSource> joined;
     if (hasUpdate && !JoinUpdate(base, update, baseSrc, updSrc, joined, error)) return false;
 
-    prog.SetPhase("2/4 ランダム化（妖怪など）", 30, 100);
+    prog.SetPhase("2/4 ランダム化（妖怪の表など）", 30, 100);
     rnd::FileStore store(base, hasUpdate ? &update : nullptr);
     // ゲームごとのランダマイザー（2 段の流れは同じ）
     std::unique_ptr<rnd::Yw2Randomizer> r2;
@@ -733,14 +735,14 @@ bool DoGenerate(std::string &error, std::string &report) {
     // 差分: 前回の fa の表のファイルを入れ替える（大きいデータは書かない）
     bool diff = false;
     if (reuse) {
-        prog.SetPhase("3/4 書き込み", 100, 500);
-        prog.Step("前回のデータを確かめています");
+        prog.SetPhase("3/4 前回の fa に書き込み", 100, 500);
+        prog.Step("前回の fa を確かめています");
         std::string why;
         if (openRw(baseTmp, bh)) {
             bf.reset(new SdRwFile(bh));
             bool noRoom = false;
             if (ob.Open(*bf, *bf, base, why) && store.CheckUnshared(ob, why) && store.CheckMerged(ob, why)) {
-                prog.Step("妖怪などを書き込み中");
+                prog.Step("妖怪の表などを書き込み中");
                 if (store.ReplaceTables(ob, noRoom, why)) diff = true;
                 else if (!noRoom) { error = why; return false; }   // 書き込みの失敗。.tmp は残す（次回また差分で使う）
             }
@@ -768,23 +770,23 @@ bool DoGenerate(std::string &error, std::string &report) {
         if (!ui::HeapRoom(cap)) { error = Utils::Format("メモリが足りません (空き %u KB)", unsigned(ui::FreeHeapBytes() >> 10)); return false; }
         std::vector<u8> buf(cap);
         const int end = 960;
-        prog.SetPhase("3/4 書き出し（初回だけ時間がかかります）", 100, end);
-        prog.Step("");
+        prog.SetPhase(hasUpdate ? "3/4 書き出し（初回だけ・更新データ入り）" : "3/4 書き出し（初回だけ）", 100, end);
+        prog.Step(basePath);
         if (!WriteFa(base, [&](int i) { return store.ContentForBase(i); }, BaseDir(), buf.data(), cap, prog, error)) return false;
-        if (!openRw(baseTmp, bh)) { error = "書き出したデータを開けません"; return false; }
+        if (!openRw(baseTmp, bh)) { error = "書き出した fa を開けません"; return false; }
         bf.reset(new SdRwFile(bh));
         if (!ob.Open(*bf, *bf, base, error)) { error = "書き出した fa: " + error; return false; }
     }
 
     // 2 段目: 元の fa からマップ・ショップを 1 つずつ読み、作業用の fa にその場で書く。
     // 差分の時は、今回 OFF の項目も元に戻す（前回の結果を残さない）
-    prog.SetPhase("4/4 ランダム化（マップ・ショップなど）", diff ? 500 : 960, 1000);
+    prog.SetPhase("4/4 ランダム化（マップ・ショップ）", diff ? 500 : 960, 1000);
     store.DropCache();
     store.SetOutputs(&ob, nullptr);
     auto step2 = [&](const char *s) { prog.Step(s, 5); };
     if (!(r1 ? r1->RunInPlace(store, diff, step2, error) : r3 ? r3->RunInPlace(store, diff, step2, error) : r2->RunInPlace(store, diff, step2, error))) {
         // 作業用の fa（.tmp）は残す。形は壊れていないので、次回は差分で短くやり直せる
-        error += "\n（途中まで作ったデータは残しました。次は短時間で済みます）";
+        error += "\n（作業用の fa は残しました。次の生成は短時間で済みます）";
         return false;
     }
     bf.reset();
@@ -849,7 +851,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     }
     report = Utils::Format("シード %lu で作りました\n", (unsigned long)g_opt.seed) + basePath + "\n" +
              (hasUpdate ? std::string("（更新データの中身入り）\n") : std::string("（更新データの fa は無かったので本体分だけ）\n")) +
-             (pending ? "ゲームが使用中なので、次の起動時に入れ替えます\n" : "") +
+             (pending ? "ゲームが今の fa を使っているので、次の起動時に入れ替えます\n" : "") +
              "ランダム化の内容: " + kLogFile;
     return true;
 }
@@ -911,7 +913,7 @@ bool Shown(const Item &it) {
     return std::strcmp(it.key, "soul") != 0 && std::strcmp(it.key, "avoidBlocked") != 0 && std::strcmp(it.key, "unlockUnscoutable") != 0;
 }
 
-// 初代で中身の違う項目の説明（YKWrandomizer の YW1 の処理に合わせる）
+// 初代で中身の違う項目の説明
 const char *Help(const Item &it) {
     if (IsYw3()) {
         static const struct { const char *key, *help; } kYw3[] = {
@@ -993,7 +995,7 @@ int GeneratedSizeMb() {
 
 bool Generate() {
     Opt();
-    if (!ui::UiMessage(Utils::Format("この設定でランダム化します（シード %lu）\n変える項目: %d 個\n初回は 15 分ほど、2 回目からは短時間で終わります\n作った後は再起動で遊べます\nよろしいですか？",
+    if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個\n初回は 15 分ほど、2 回目からは短時間で終わります\n作った後は再起動で遊べます\nよろしいですか？",
                                      (unsigned long)g_opt.seed, ChangedCount()), true, true)) {
         ui::UiMessage("生成をやめました");
         ui::RestoreMenuScreens();
@@ -1023,13 +1025,13 @@ bool Generate() {
                                                    unsigned(ui::FreeHeapBytes() >> 10), unsigned(g_minFree >> 10));
         for (const std::string &l : g_trace) detail += "\n" + l;
         std::vector<std::string>().swap(g_trace);
-        MessageBox("ランダム化できませんでした", detail)();
+        MessageBox("fa を作れませんでした", detail)();
         return false;
     }
     std::vector<std::string>().swap(g_trace);
     // 完了画面は自前の画面で 1 回だけ出す（CTRPF の MessageBox を続けて出していた所で固まったため）
-    const bool home = ui::UiMessage(Utils::Format("ランダム化しました（シード %lu）\nゲームを起動し直すと遊べます\nHOME メニューに戻りますか？",
-                                                  (unsigned long)g_opt.seed),
+    const bool home = ui::UiMessage(Utils::Format("fa を作りました（シード %lu）\n空きメモリ: 今 %u KB / 最小 %u KB\nゲームを起動し直すと遊べます\nHOME メニューに戻りますか？",
+                                                  (unsigned long)g_opt.seed, unsigned(ui::FreeHeapBytes() >> 10), unsigned(g_minFree >> 10)),
                                     true, true);
     ui::ReleaseCanvasBuffers();
     ui::RestoreMenuScreens();
@@ -1075,10 +1077,12 @@ void RepairAttributes() {
         return;
     }
     if (!(MessageBox("999ダメージバグを直す",
-                     "ほかのランダマイザーで遊んでいて、このプラグインに移った時の、\n"
-                     "妖術で 999 ダメージになるバグを直します。\n\n"
-                     "ランダム化の中身（妖怪・ステータス・技・ショップ・宝箱など）は\n"
-                     "そのままです。今のセーブデータのまま遊べます。\n\n"
+                     "ほかのランダマイザーで作った fa でストーリーを始めていて、\n"
+                     "この 3gx に移った時の、妖術で 999 ダメージになるバグを直します。\n"
+                     "（属性ダメージの欄の「整数・小数の種類」だけを書き換えます）\n\n"
+                     "注意: ランダム化された要素（妖怪・ステータス・技・弱点の倍率・\n"
+                     "ショップ・宝箱など）はそのままです。作り直さないので、\n"
+                     "今のセーブデータのまま遊べます。\n\n"
                      "よろしいですか？", DialogType::DialogYesNo))()) return;
     fsInit();
     std::string msg, error;
@@ -1087,7 +1091,7 @@ void RepairAttributes() {
         std::string target = path;
         if (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(path + ".tmp") > 0) target = path + ".tmp";   // 入れ替え待ちの方
         if (SdFileSize(target) <= 0) {
-            msg = "まだランダム化していません";
+            msg = "生成した fa がありません";
         } else {
             int fixed = 0;
             const int r = RepairAttrFa(target, fixed, error);
@@ -1098,9 +1102,9 @@ void RepairAttributes() {
                 const std::string mark = path + kFixSuffix;
                 if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, mark.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
                     FSFILE_Close(h);
-                    msg = "ゲームが使用中なので、次にゲームを起動した時に直します";
+                    msg = "ゲームが fa を使っているので、次にゲームを起動した時に直します";
                 } else {
-                    msg = "ランダム化のデータを開けませんでした";
+                    msg = "fa を開けませんでした";
                 }
             } else msg = "直せませんでした: " + error;
         }
@@ -1140,7 +1144,7 @@ struct OriginalFa {
     }
     bool Open(std::string &error, const std::vector<std::string> &keep = KeepNames()) {
         u64 bo = 0, bs = 0, uo = 0, us = 0;
-        if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, bo, bs)) { error = "ゲームのデータを読めません" + RootFaList(baseH); return false; }
+        if (R_FAILED(OpenOwnRomfs(baseH)) || !FindFa(baseH, bo, bs)) { error = std::string("ゲームの RomFS から ") + FaName() + " を読めません" + RootFaList(baseH); return false; }
         hasUpdate = R_SUCCEEDED(OpenUpdateRomfs(updH)) && FindFa(updH, uo, us);
         if (!hasUpdate && updH) { FSFILE_Close(updH); updH = 0; }
         baseSrc.reset(new RomfsSource(baseH, bo, bs));
@@ -1272,19 +1276,19 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     Progress prog;
     prog.SetTitle("3ds-Randomizer  ランダム化を保存しています");
     prog.SetBottomTitle("保存中");
-    prog.SetPhase("ゲームのデータを読んでいます", 0, 50);
-    prog.Step("");
+    prog.SetPhase("元の fa を開いています", 0, 50);
+    prog.Step("ゲームの RomFS");
     const std::string path = Join(BaseDir(), FaName()), tmp = path + ".tmp";
     // 次の起動で入れ替える fa があれば、そちらが今の結果
     const std::string target = (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
-    if (SdFileSize(target) <= 0) { error = "まだランダム化していません"; return false; }
+    if (SdFileSize(target) <= 0) { error = "生成した fa がありません"; return false; }
     OriginalFa orig;
     if (!orig.Open(error)) return false;
     rnd::FileStore store(orig.base, orig.hasUpdate ? &orig.update : nullptr);
     MarkTouched(store);
 
     Handle h;
-    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "ランダム化のデータを開けません"; return false; }
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "SD の fa を開けません"; return false; }
     struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{h};
     SdRwFile cur(h);
     rnd::OutFa of;
@@ -1309,7 +1313,7 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     bool ok;
     {
         SdSink sink(oh, buf, sizeof buf);
-        prog.SetPhase("今のランダム化と比べています", 50, 1000);
+        prog.SetPhase("今の fa と比べています", 50, 1000);
         ok = rnd::SaveRandomization(store, of, header, sink, [&](size_t d, size_t n) { prog.Files(d, n); }, error) && sink.Flush();
         if (ok && R_FAILED(FSFILE_SetSize(oh, sink.Written()))) ok = false;
     }
@@ -1331,8 +1335,8 @@ bool DoRestoreSlot(int slot, std::string &error) {
     Progress prog;
     prog.SetTitle("3ds-Randomizer  保存したランダム化に戻しています");
     prog.SetBottomTitle("戻しています");
-    prog.SetPhase("ゲームのデータを読んでいます", 0, 50);
-    prog.Step("");
+    prog.SetPhase("元の fa を開いています", 0, 50);
+    prog.Step("ゲームの RomFS");
     Handle sh;
     if (R_FAILED(FSUSER_OpenFile(&sh, g_sdmc, fsMakePath(PATH_ASCII, SlotPath(slot).c_str()), FS_OPEN_READ, 0))) { error = "保存ファイルがありません"; return false; }
     struct C { Handle h; ~C() { FSFILE_Close(h); } } slotCloser{sh};
@@ -1353,14 +1357,14 @@ bool DoRestoreSlot(int slot, std::string &error) {
     const std::string path = Join(BaseDir(), FaName()), tmp = path + ".tmp";
     const bool pendingBefore = SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0;
     if (!pendingBefore) {
-        if (SdFileSize(path) <= 0) { error = "まだランダム化していません（先に一度ランダム化してください）"; return false; }
+        if (SdFileSize(path) <= 0) { error = "生成した fa がありません（先に一度生成してください）"; return false; }
         SdDelete(tmp);
-        if (R_FAILED(RenameSd(path, tmp))) { error = "ランダム化のデータの名前を変えられません"; return false; }
+        if (R_FAILED(RenameSd(path, tmp))) { error = "SD の fa の名前を変えられません"; return false; }
     }
     Handle h;
     if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), FS_OPEN_READ | FS_OPEN_WRITE, 0))) {
         if (!pendingBefore) RenameSd(tmp, path);
-        error = "ランダム化のデータを開けません";
+        error = "SD の fa を開けません";
         return false;
     }
     bool ok;
@@ -1374,7 +1378,7 @@ bool DoRestoreSlot(int slot, std::string &error) {
             prog.SetPhase("保存した中身を書いています", 50, 1000);
             bool noRoom = false;
             ok = rnd::RestoreRandomization(store, of, save, [&](size_t d, size_t n) { prog.Files(d, n); }, noRoom, error);
-            if (!ok && noRoom) error += "\n（今のデータに入りきりません。一度ランダム化し直してから戻してください）";
+            if (!ok && noRoom) error += "\n（今の fa に入りきりません。一度生成し直してから戻してください）";
         }
     }
     bool pending = false;
@@ -1429,7 +1433,7 @@ std::string SlotTitle(int slot, const std::string &header) {
 void SaveSlotEntry() {
     SlotSession session;
     if (!session.ok) { MessageBox("SD を開けません")(); return; }
-    const int slot = ChooseSlot("ランダム化を保存\n今のランダム化を、どのスロットに保存しますか？");
+    const int slot = ChooseSlot("ランダム化を保存\n今の fa のランダム化を、どのスロットに保存しますか？");
     if (slot < 0) return;
     std::string old, name;
     bool exists = false;
@@ -1454,8 +1458,8 @@ void RestoreSlotEntry() {
     bool exists = false;
     if (!SlotHeader(slot, header, exists)) { MessageBox(exists ? "保存ファイルを読めません" : "このスロットは空きです")(); return; }
     if (!(MessageBox("保存したランダム化に戻す",
-                     SlotTitle(slot, header) + " に保存したランダム化に戻します。\n"
-                     "今のランダム化は消えます（必要なら先に保存してください）。\n"
+                     "SD の fa を、" + SlotTitle(slot, header) + " に保存したランダム化に戻します。\n"
+                     "今の fa のランダム化は消えます（必要なら先に保存してください）。\n"
                      "よろしいですか？", DialogType::DialogYesNo))()) return;
     std::string error;
     Trace(Utils::Format("リストア スロット %d", slot + 1));
@@ -1514,9 +1518,9 @@ namespace {
 // fa から検索用ファイルを作る（初めて検索する時・ほかのランダマイザーの fa・前の版で作った fa）
 bool BuildIndexFromFa(const std::string &key, size_t &count, std::string &error) {
     const std::string target = CurrentFaPath();
-    if (SdFileSize(target) <= 0) { error = "まだランダム化していません（先にランダム化してください）"; return false; }
+    if (SdFileSize(target) <= 0) { error = "生成した fa がありません（先に生成してください）"; return false; }
     Handle h;
-    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "ランダム化のデータを開けません"; return false; }
+    if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, target.c_str()), FS_OPEN_READ, 0))) { error = "SD の fa を開けません"; return false; }
     struct C { Handle h; ~C() { FSFILE_Close(h); } } closer{h};
     SdRwFile src(h);
     rnd::Arc0 arc;
@@ -1560,12 +1564,13 @@ void SearchEntry() {
     // 検索用ファイルが無い・今の結果と合わない時は、fa から作る（初回だけ）
     const std::string key = IndexKey();
     if (IndexFileKey() != key) {
-        if (SdFileSize(CurrentFaPath()) <= 0) { MessageBox("検索できません", "まだランダム化していません（先にランダム化してください）")(); return; }
+        if (SdFileSize(CurrentFaPath()) <= 0) { MessageBox("検索できません", "生成した fa がありません（先に生成してください）")(); return; }
         const bool had = SdFileSize(IndexPath()) >= 0;
         if (!(MessageBox("検索の準備",
                          std::string(had ? "検索用ファイルが今のランダム化と合わないので、作り直します。\n"
-                                         : "検索用ファイルがまだ無いので、作ります（初回だけ）。\n") +
-                             "少し時間がかかります。次からはすぐに検索できます。",
+                                         : "検索用ファイルがまだ無いので、今の fa から作ります（初回だけ）。\n") +
+                             "少し時間がかかります。次からはすぐに検索できます。\n"
+                             "作ったファイル: " + IndexPath(),
                          DialogType::DialogOkCancel))()) return;
         std::string error;
         size_t count = 0;
@@ -1600,7 +1605,7 @@ void ApplyPendingFa() {
 }
 
 bool RemoveGenerated() {
-    if (!(MessageBox("ランダム化をやめる", "作ったランダム化のデータを消して、元のゲームに戻します。\nよろしいですか？",
+    if (!(MessageBox("生成した fa を消す", "SD の " + std::string(FaName()) + "（本体・更新データ用）を消して、元のゲームに戻します。\nよろしいですか？",
                      DialogType::DialogYesNo))()) return false;
     fsInit();
     int removed = 0;
@@ -1616,7 +1621,7 @@ bool RemoveGenerated() {
     }
     fsExit();
     if (removed == 0) {
-        MessageBox("ランダム化のデータはありませんでした")();
+        MessageBox("生成した fa はありませんでした")();
         return false;
     }
     Reboot::AskAndReboot("消しました。元のゲームに戻すには起動し直します。");
@@ -1795,7 +1800,7 @@ bool DumpOneFa(DumpState &st, bool update, const std::string &faName, std::strin
 void DumpTextEntry(MenuEntry *) {
     const std::string root = PluginDir() + "/text_dump";
     if (!(MessageBox("名前の表を書き出す",
-                     "ゲームの文字のデータを\n" + root + "/\nに写します。よろしいですか？",
+                     "日本語化のため、ゲームの fa から文字の表と\n名前の番号を持つ表を\n" + root + "/\nに写します。よろしいですか？",
                      DialogType::DialogYesNo))()) return;
     std::string text, error;
     {
@@ -1836,7 +1841,7 @@ void DumpTextEntry(MenuEntry *) {
             FSFILE_Close(h);
         }
         romfs.reset();
-        if (fas.empty()) { MessageBox("書き出せません", "ゲームのデータが見つかりません")(); return; }
+        if (fas.empty()) { MessageBox("書き出せません", "RomFS に fa が見つかりません\n" + root + "/romfs.txt を送ってください")(); return; }
         DumpState st;
         st.root = root;
         st.prog = &prog;
@@ -1909,12 +1914,12 @@ void FaTablesEntry(MenuEntry *) {
             FSFILE_Close(h);
         } else text += "SD の fa: ありません\n";
     }
-    MessageBox("ランダム化のデータを調べる", text)();
+    MessageBox("fa の表を調べる", text)();
 }
 
 void GenerateEntry(MenuEntry *) { Generate(); }
 void MemoryEntry(MenuEntry *) {
-    MessageBox("空きメモリ", Utils::Format("プラグインの空きメモリ: %u KB",
+    MessageBox("空きメモリ", Utils::Format("プラグインの空きメモリ: %u KB\n（生成中はここから fa の表などを読み込みます）",
                                          unsigned(ui::FreeHeapBytes() >> 10)))();
 }
 void RemoveEntry(MenuEntry *) { RemoveGenerated(); }

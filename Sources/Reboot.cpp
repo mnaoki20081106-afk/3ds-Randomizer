@@ -16,7 +16,7 @@ bool AskAndReboot(const std::string &message) {
 }
 
 void TestEntry(MenuEntry *) {
-    AskAndReboot("HOME メニューに戻りますか？\nセーブしていない内容は消えます。");
+    AskAndReboot("再起動テストです。\n「はい」を押すと HOME メニューに戻ります。\nセーブしていない内容は消えます。");
 }
 } // namespace Reboot
 } // namespace SW
