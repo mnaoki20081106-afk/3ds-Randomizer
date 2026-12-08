@@ -221,12 +221,12 @@ void Test(std::string &log) {
 } // namespace
 
 void Run(MenuEntry *) {
-    std::string log = std::string("RomFS 読み込みテスト (") + PLUGIN_VERSION + ")\n";
+    std::string log = std::string("ゲームのデータの読み込み (") + PLUGIN_VERSION + ")\n";
     fsInit();   // 参照カウント付きなので、すでに開いていても問題ない
     Test(log);
     fsExit();
 
-    MessageBox("RomFS 読み込みテスト", log)();
+    MessageBox("ゲームのデータの読み込みを調べる", log)();
 }
 } // namespace RomfsTest
 } // namespace SW

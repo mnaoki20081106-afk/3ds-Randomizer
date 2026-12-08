@@ -41,7 +41,7 @@ static std::string RandomizerName() {
 // 未設定なら設定画面へ。設定済なら「設定して生成」か「今の設定で再生成」を選ぶ
 static void RandomizerEntry(MenuEntry *entry) {
     if (App::HasSettings()) {
-        Keyboard kb("ランダマイザー（設定済）\n\n設定して生成: 設定画面を開く（START で生成）\n今の設定で再生成: 前回の設定（settings.txt）のまま fa を作る",
+        Keyboard kb("ランダマイザー（設定済）\n\n設定して生成: 設定画面を開く（START で生成）\n今の設定で再生成: 前回の設定のままランダム化する",
                     {"設定して生成", "今の設定で再生成"});
         const int choice = kb.Open();
         if (choice == 0) App::OpenScreenEntry(entry);
@@ -50,64 +50,58 @@ static void RandomizerEntry(MenuEntry *entry) {
     entry->Name() = RandomizerName();
 }
 
-// 共通: テストの残りと CTRPF設定（ランダム化にまだ対応していないゲームでも出す）
+// 共通: 「その他」の残りとプラグインの設定（ランダム化にまだ対応していないゲームでも出す）
 static void AddCommon(PluginMenu &menu, MenuFolder *test) {
     *test += new MenuEntry("名前の表を書き出す", nullptr, App::DumpTextEntry,
-                           "解析用。ゲームの fa から表のファイルを text_dump/ に写す（3gx と同じ場所・押した時だけ）");
-    *test += new MenuEntry("空きメモリを見る", nullptr, App::MemoryEntry, "プラグインが今使える空きメモリ（ヒープ）を表示する");
-    *test += new MenuEntry("再起動テスト", nullptr, Reboot::TestEntry,
-                           "確認ダイアログを出して、はいなら HOME メニューに戻る（fa を作った後に使う処理）");
+                           "不具合を調べる時に頼まれた場合だけ使う。\nゲームの文字のデータを SD の text_dump/ に写す");
+    *test += new MenuEntry("空きメモリを見る", nullptr, App::MemoryEntry, "プラグインが今使える空きメモリを表示する");
+    *test += new MenuEntry("HOME メニューに戻る", nullptr, Reboot::TestEntry,
+                           "確認してから HOME メニューに戻る（セーブしていない内容は消える）");
     menu += test;
 
-    MenuFolder *settings = new MenuFolder("CTRPF設定", "プラグイン（3gx）そのものの設定。ランダマイザーの設定は「ランダマイザー」から");
-    *settings += new MenuEntry("3gxの更新", nullptr, Updater::Run,
-                               std::string("GitHub Releases から最新版を取得して差し替える\n今のバージョン: ") + PLUGIN_VERSION);
+    MenuFolder *settings = new MenuFolder("プラグインの設定", "プラグインそのものの設定。ランダム化の設定は「ランダマイザー」から");
+    *settings += new MenuEntry("プラグインの更新", nullptr, Updater::Run,
+                               std::string("インターネットから最新版を取ってきて入れ替える\n今のバージョン: ") + PLUGIN_VERSION);
     menu += settings;
 }
 
 // ランダム化にまだ対応していないゲーム: 解析用の機能だけ
 static void InitPreparingMenu(PluginMenu &menu) {
-    AddCommon(menu, new MenuFolder("テスト", "このゲームのランダム化は準備中です。解析のため「名前の表を書き出す」の結果を送ってください"));
+    AddCommon(menu, new MenuFolder("その他", "このゲームのランダム化は準備中です"));
 }
 
-// 真打・初代で同じメニュー
+// 真打・初代・スキヤキで同じメニュー
 static void InitMenu(PluginMenu &menu) {
-    const Game::Info &game = Game::Current();
-    const bool yw2 = game.id == Game::Id::YW2;
     menu += new MenuEntry(RandomizerName(), nullptr, RandomizerEntry,
-                          std::string(yw2 ? "元の exe と同じ項目を選んで" : "YKWrandomizer と同じ処理で") + "、ランダム化した " + game.faName + " を作る。\n"
-                          "作った fa は Luma の LayeredFS の場所に置くので、起動し直せばそのまま遊べる。\n"
+                          "項目を選んでランダム化する。作った後はゲームを起動し直せば、そのまま遊べる。\n"
                           "設定済なら「今の設定で再生成」も選べる（設定画面を開かずに前回の設定で作る）。\n"
                           "設定画面: L/R でタブ、↑↓で項目、←→で値、START で生成");
-    menu += new MenuEntry("生成した fa を消す（元に戻す）", nullptr, App::RemoveEntry,
-                          std::string("/luma/titles/ に置いた ") + game.faName + " を消して、元のゲームに戻す");
+    menu += new MenuEntry("ランダム化をやめる（元に戻す）", nullptr, App::RemoveEntry,
+                          "作ったランダム化のデータを消して、元のゲームに戻す");
     menu += new MenuEntry("ランダム化の結果を検索（ネタバレ注意）", nullptr, [](MenuEntry *) { App::SearchEntry(); },
                           "ランダム化した妖怪を、種族・ランク・レアリティ・スキル・こうげき・妖術・とりつき・ひっさつで探す（一覧から選ぶ）。\n"
                           "注意: 結果を見ると、ゲームの面白さを損ねる可能性があります。");
     menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
-                          "ストーリーを既に始めていて、ほかのランダマイザーで作った fa からこの 3gx に移った人向け。\n"
-                          "妖術が 999 ダメージになるバグを直す（属性ダメージの欄の種類だけを書き換える）。\n"
-                          "（スキヤキはまだ未対応）\n"
-                          "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
-                          "作り直さないので、今のセーブデータのまま遊べる");
+                          "ほかのランダマイザーで遊んでいて、このプラグインに移った人向け。\n"
+                          "妖術が 999 ダメージになるバグを直す（スキヤキはまだ未対応）。\n"
+                          "ランダム化の中身はそのままなので、今のセーブデータのまま遊べる");
 
     MenuFolder *slots = new MenuFolder("ランダム化保存", "今のランダム化をスロット 1〜10 に保存・戻す・管理する");
     *slots += new MenuEntry("ランダム化を保存", nullptr, [](MenuEntry *) { App::SaveSlotEntry(); },
-                            "今の fa のランダム化を、スロット 1〜10 に名前を付けて保存する。\n"
-                            "ゲームの元の fa と比べて、違う所だけを saves/ に書く（3gx と同じ場所）");
+                            "今のランダム化を、スロット 1〜10 に名前を付けて保存する");
     *slots += new MenuEntry("保存したランダム化に戻す", nullptr, [](MenuEntry *) { App::RestoreSlotEntry(); },
-                            "保存したスロットのランダム化に、SD の fa を戻す（fa の書き直しはしない）。\n"
+                            "保存したスロットのランダム化に戻す。\n"
                             "ランダム化の内容（random_log.txt）も戻る");
     *slots += new MenuEntry("保存したランダム化の管理", nullptr, [](MenuEntry *) { App::ManageSlotEntry(); },
                             "保存したスロットの名前を変える・詳しく見る（日時・シード・版）・消す");
     menu += slots;
 
-    MenuFolder *test = new MenuFolder("テスト");
-    *test += new MenuEntry("RomFS 読み込みテスト", nullptr, RomfsTest::Run,
-                           std::string("ゲームの RomFS から ") + game.faName + " を探して、大きさ・先頭・読み込み速度を表示する");
-    *test += new MenuEntry("fa の表を調べる", nullptr, App::FaTablesEntry,
-                           "元の fa と SD の fa の表（ファイル数・名前表の読み方・主なファイルが見つかるか）を表示する。\n"
-                           "保存や検索で「fa にありません」と出る時に、その画面を送ってください");
+    MenuFolder *test = new MenuFolder("その他", "うまく動かない時に調べるための機能など");
+    *test += new MenuEntry("ゲームのデータの読み込みを調べる", nullptr, RomfsTest::Run,
+                           "ゲームのデータを読めるか・読む速さを表示する（うまく動かない時に）");
+    *test += new MenuEntry("ランダム化のデータを調べる", nullptr, App::FaTablesEntry,
+                           "ゲームのデータと作ったランダム化のデータの中身を表示する。\n"
+                           "保存や検索でエラーが出る時に、その画面を送ってください");
     AddCommon(menu, test);
 }
 

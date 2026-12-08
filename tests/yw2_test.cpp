@@ -318,7 +318,7 @@ int main(int, char **argv) {
         // 進化はログの進化と同じ数
         size_t evo = 0, evoLog = 0;
         for (const YokaiInfo &y : v) evo += y.evolveTo.size();
-        for (size_t p = log.find("Evolution Information:"); (p = log.find("\n- ", p + 1)) != std::string::npos && p < log.find("Fusion Information:");) evoLog++;
+        for (size_t p = log.find("\n進化:\n"); (p = log.find("\n- ", p + 1)) != std::string::npos && p < log.find("\n合体:\n");) evoLog++;
         CHECK(evo == evoLog);
 
         // 条件

@@ -17,7 +17,7 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
 | 妖怪ウォッチ3 スキヤキ | `00040000001AF400` | ランダム化できます（実機では未確認） |
 
 準備中のゲームは、[Tiniifan/YKWrandomizer](https://github.com/Tiniifan/YKWrandomizer)（MIT）の YW1・YW3 の処理を、日本版の表と照らし合わせてから移す予定です。
-日本語化のため「テスト → 名前の表を書き出す」で、日本語化に要るファイル（文字の表 `data/res/text/` とその下、名前の番号を持つ表 `data/res/` の character・battle・skill・item・hackslash）だけを `text_dump/<base|update>/<fa の名前>/` に写せます（`romfs.txt` = RomFS の一覧、`folders.txt` = 全部のフォルダ、`list.txt` = 写したファイル。前回写したファイルは飛ばす）。PC でこれを YKWrandomizer の英語名の表と照らし合わせ、日本語名の取り方を決めます（ゲームのデータはリポジトリに入れない）。
+日本語化のため「その他 → 名前の表を書き出す」で、日本語化に要るファイル（文字の表 `data/res/text/` とその下、名前の番号を持つ表 `data/res/` の character・battle・skill・item・hackslash）だけを `text_dump/<base|update>/<fa の名前>/` に写せます（`romfs.txt` = RomFS の一覧、`folders.txt` = 全部のフォルダ、`list.txt` = 写したファイル。前回写したファイルは飛ばす）。PC でこれを YKWrandomizer の英語名の表と照らし合わせ、日本語名の取り方を決めます（ゲームのデータはリポジトリに入れない）。
 
 ## 開発の引き継ぎ
 
@@ -132,6 +132,10 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
 - 3DS でのメモリの確かめ方: `ui::HeapRoom(n)` はひとかたまりで取れるかを見る。`rnd::MemCheck()` は `HeapRoom(n + 192KB)`。空きの合計（`FreeHeapBytes`）が多くても細切れだと断る
 - ただし、ランダム化を作る時は 3DS の上で fa を開いて書き出す必要がある。YW3 の fa（表が大きい）を 3DS で開く方法は、表を実際に見てから決める（`Arc0` は今、ファイル表を 64KB ずつ持ち、どの方式でも圧縮分を少しずつ読む）
 
+- v0.2.63: 画面の文章から開発の言葉（元の exe・YKWrandomizer・fa・RomFS・3gx・CTRPF・解析など）を外した（ユーザーの指示: 使う人に不要な言葉は出さない）。
+  メニューの名前も「ランダム化をやめる（元に戻す）」「その他」「プラグインの設定 → プラグインの更新」に変えた。ログの見出しも日本語（シード・妖怪・進化・合体）。
+  うまく動かない時の画面（失敗の詳細・「その他」の調べる機能の中身）は、原因を見るのに要るので中身はそのまま
+
 ### コードの地図
 
 - `Sources/main.cpp`: メニュー。`Game::Current()` でゲームを見分け、真打・初代・スキヤキは同じメニュー、ほかは `InitPreparingMenu`（テストだけ）
@@ -167,7 +171,7 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
 - 作られるファイル: `/luma/titles/0004000000155100/romfs/yw2_a.fa` だけ（更新データの中身も入れてあります。Luma は本体・更新データの両方をこのフォルダから読みます。Luma の設定「Enable game patching」を ON にしてください）
 - ランダム化の内容は `/luma/plugins/0004000000155100/random_log.txt`、設定は同じ場所の `settings.txt`
 - Luma の設定で「Enable game patching」を有効にしておく必要があります
-- 元に戻すときはメニューの「生成した fa を消す（元に戻す）」
+- 元に戻すときはメニューの「ランダム化をやめる（元に戻す）」
 - ランダマイザーは新しく始める冒険で遊ぶ前提です。既存のセーブデータの管理は自分でしてください
 
 ## ランダム化の結果を検索（ネタバレ注意）
@@ -197,7 +201,7 @@ CTRPF の文字入力（保存の名前、Action Replay のコードの名前・
 - 選んだ候補は覚えて、次から先に出します（印付き。長押しで消せる。`jp-learn.txt`）
 - 決めた直後の「消す」で、決める前のかなに戻ります。かなを長押しすると ゛ ゜ 小さい字を選べます
 - ボタン: 十字キー + A でキー、B でやめる、X で 1 文字消す、Y で全部消す、L/R でカーソル、START で説明
-- 変換辞書は `kanji-list.txt`（3gx と同じ場所）。「3gxの更新」で一緒に入ります。Mozc のオープンソース辞書から `dict/mkdict.py` で作っています（ライセンスは `THIRD_PARTY_mozc_dictionary_LICENSE`）
+- 変換辞書は `kanji-list.txt`（3gx と同じ場所）。「プラグインの更新」で一緒に入ります。Mozc のオープンソース辞書から `dict/mkdict.py` で作っています（ライセンスは `THIRD_PARTY_mozc_dictionary_LICENSE`）
 - 元は Snackworld.3gx の日本語キーボード（`ctrpf/source/JpKeyboard.cpp`・`JpIme.cpp`）。CTRPF の `KeyboardImpl.cpp`（0.7.4）を同梱し、文字入力だけを差し替えています
 
 ## ランダム化の保存・リストア（メニューの「ランダム化保存」フォルダ）
@@ -225,13 +229,13 @@ CTRPF の文字入力（保存の名前、Action Replay のコードの名前・
    - `/luma/plugins/0004000000155100/ext/updater.bin`
 3. Rosalina メニューでプラグインローダーを有効にしてゲームを起動
 
-以降はメニューの「CTRPF設定 → 3gxの更新」から更新できます。
+以降はメニューの「プラグインの設定 → プラグインの更新」から更新できます。
 
 ## 更新の仕組み
 
 Snackworld.3gx と同じ方式です。
 
-- 通信（curl / mbedTLS）は 3gx に入れず、外付けの `ext/updater.bin` を「3gxの更新」を押した時だけ読み込んで動かす（`tools/ext/updater/`）
+- 通信（curl / mbedTLS）は 3gx に入れず、外付けの `ext/updater.bin` を「プラグインの更新」を押した時だけ読み込んで動かす（`tools/ext/updater/`）
 - `releases/latest/download/latest.txt`（1行目=バージョン、2行目=SHA-256、3行目=サイズ）を取得し、今のバージョンと違うときだけ本体を落とす
 - `data-manifest.txt`（置き場所・SHA-256・サイズ）に載っている追加データ（今は `ext/updater.bin`）も、無い・違うものだけ落とす
 - `.new` に保存しながら SHA-256 を計算し、サイズとハッシュが一致したときだけ差し替える。差し替えは `.bak` 退避 → `.new` を本名に → `.bak` 削除。失敗したら `.bak` を戻す

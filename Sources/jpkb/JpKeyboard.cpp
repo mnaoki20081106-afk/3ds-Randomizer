@@ -170,7 +170,7 @@ namespace CTRPluginFramework
                         return _ok;
                     }
                 }
-                _status = "変換辞書 kanji-list.txt がありません（「CTRPF設定 → 3gxの更新」で入ります）";
+                _status = "変換辞書 kanji-list.txt がありません（「プラグインの設定 → プラグインの更新」で入ります）";
                 return false;
             }
             unsigned Size(void) override { return _size; }
