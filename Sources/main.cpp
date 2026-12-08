@@ -1,4 +1,5 @@
 #include <3ds.h>
+#include <new>
 
 #include <CTRPluginFramework.hpp>
 
@@ -22,9 +23,32 @@ static constexpr int VerPart(const char *v, int idx)
 namespace CTRPluginFramework {
 using namespace SW;
 
+namespace Heap {
+extern u8 *__ctrpf_heap;   // CTRPF が起動時に取る自分用の作業メモリ（libctrpf の pluginInit.cpp の InitHeap）
+extern u32 __ctrpf_heap_size;
+}
+
+// CTRPF は起動時に、ゲーム内のメモリ検索（チート探し）用に 1MB を取ったままにする。
+// この 3gx はそれを使わないので、検索を出さないようにして 192KB に小さくし、残りを生成に回す。
+// 作業メモリはここ（InitHeap の直後）ではまだ使われていない（初めて使う時に表を作る）。
+// 192KB は、フォルダ一覧（100 件で約 55KB）や行の読み書き（4KB）などに使う分
+static void ShrinkCtrpfHeap(FwkSettings &settings) {
+    constexpr u32 kSize = 192 * 1024;
+    settings.AllowSearchEngine = false;   // 検索は 384KB を取るので、小さくした作業メモリでは動かない
+    if (!Heap::__ctrpf_heap || Heap::__ctrpf_heap_size <= kSize) return;
+    void *small = ::operator new(kSize, std::nothrow);   // 先に小さい方を取る（取れなければ何も変えない）
+    if (!small) return;
+    ::operator delete(Heap::__ctrpf_heap);
+    Heap::__ctrpf_heap = static_cast<u8 *>(small);
+    Heap::__ctrpf_heap_size = kSize;
+}
+
 // This function is called before main and before the game starts
 // 生成した fa の入れ替え（真打の /luma/titles/ だけを見る。ほかのゲームで動いても何も変えない）
-void PatchProcess(FwkSettings &settings) { App::ApplyPendingFa(); }
+void PatchProcess(FwkSettings &settings) {
+    ShrinkCtrpfHeap(settings);
+    App::ApplyPendingFa();
+}
 
 // プロセス終了時
 void OnProcessEvent(Process::Event event) {
