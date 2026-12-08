@@ -3,6 +3,7 @@
 // その下に同じ幅の帯を描く。Makefile の LDFLAGS を参照
 // 描画は CTRPF の別のスレッドで毎フレーム呼ばれるので、ここでは SD を見ない（状態は App が置いた値を読むだけ）
 #include <3ds.h>
+#include <cstdio>
 
 #include "CTRPluginFramework/Graphics/Color.hpp"
 #include "CTRPluginFramework/System/Rect.hpp"
@@ -36,9 +37,11 @@ void DrawBand() {
     Renderer::DrawRect2(band, s.BackgroundMainColor, s.BackgroundSecondaryColor);
     Renderer::DrawRect(band, s.BackgroundBorderColor, false);
 
-    // 左: ゲームの略称
+    // 左: 「title：」とゲームの略称
+    static char title[48];
+    if (!title[0]) std::snprintf(title, sizeof title, "title：%s", game.shortName);
     int y = kY + 1;
-    Renderer::DrawSysString(game.shortName, kX + kPad, y, kX + kW - kPad, s.MainTextColor);
+    Renderer::DrawSysString(title, kX + kPad, y, kX + kW - kPad, s.MainTextColor);
 
     // 右: 状態（丸の色で見分ける）
     const char *text;
