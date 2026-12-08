@@ -44,6 +44,7 @@ public:
     static constexpr size_t kChunk = 64 * 1024;   // 16 の倍数（ファイル表の 1 項目が 2 つにまたがらない）
     size_t size() const { return _size; }
     const uint8_t *At(size_t off) const { return _c[off / kChunk].data() + off % kChunk; }
+    uint8_t *AtMut(size_t off) { return _c[off / kChunk].data() + off % kChunk; }
     uint8_t Get(size_t off) const { return *At(off); }
     bool Push(uint8_t b);                         // 足りなければ false
     bool Append(const uint8_t *p, size_t n);
@@ -106,6 +107,13 @@ public:
     uint32_t NameTableSize() const { return _nameTableSize; }
     int NameTableMethod() const { return _nameMethod; }
 
+    // 更新データの fa にだけあるフォルダ・ファイルを足して、この表を「本体 ∪ 更新データ」にする（妖怪ウォッチ3 用）。
+    // 書き出す fa に更新データにしか無いファイルも入れるため（Luma は本体・更新データとも同じ 1 つの fa を読ませる）。
+    // update は全フォルダの名前を残して開いたもの。joined は本体の Source の後ろ（updateAt から）に更新データの fa をつないだもの。
+    // 以後この Arc0 のファイル番号は統合した表の番号になる。added に足したファイル数
+    bool AddUpdate(const Arc0 &update, Source &joined, uint64_t updateAt, int &added, std::string &error);
+    bool IsUnion() const { return _union; }
+
     // 書き出し。content(i) で各ファイルの中身を決める。progress(done, total) は進み具合（バイト）
     bool Write(Sink &out, const std::function<Arc0Content(int)> &content,
                const std::function<void(uint64_t, uint64_t)> &progress, std::string &error) const;
@@ -133,6 +141,19 @@ private:
     uint32_t _nameTableSize = 0;
     Bytes _names;                       // 名前を全部残す時だけ（CRC が合わない fa）
     std::vector<std::pair<int, Bytes>> _keptNames;   // 名前を残したフォルダ: (フォルダ番号, そのフォルダの名前の部分)
+    // AddUpdate の後
+    int _addedDirs = 0, _addedFiles = 0;
+    bool _union = false;
+    uint64_t _dataEnd = 0;              // 本体のデータ領域の大きさ（これより後ろの位置は更新データの fa の中）
+    uint32_t _baseNameSize = 0;         // 本体の名前表（展開後）の大きさ。足した名前はこの後ろに続く
+    Bytes _extraNames;                  // 足したフォルダ・ファイルの名前（差し込むかたまりを順に）
+    struct NameIns {
+        uint32_t basePos;   // 本体の名前表のこの位置の前に差し込んだ
+        uint32_t newPos;    // 統合した名前表での位置
+        uint32_t extraOff;  // _extraNames の中の位置
+        uint32_t len;
+    };
+    std::vector<NameIns> _nameIns;      // basePos の順
 };
 
 // Arc0::Write で書き出した fa（ファイル表が無圧縮）を、表をメモリに持たずに読み書きする。

@@ -11,6 +11,8 @@ all:
 	out/stream_test
 	$(CXX) $(FLAGS) arc0_test.cpp $(SRC) -o out/arc0_test
 	for m in none lz10 zlib huf8 huf4; do for l in normal dirsfirst badcrc dircrc0; do python3 make_arc0.py out/t_$$m.fa $$m $$l && out/arc0_test out/t_$$m.fa out/t_$$m.out.fa $$l || exit 1; done; done
+	$(CXX) $(FLAGS) union_test.cpp $(SRC) -o out/union_test
+	for m in none lz10 zlib huf8 huf4; do python3 make_union.py out/ub.fa out/uu.fa $$m && out/union_test out/ub.fa out/uu.fa out/uo.fa || exit 1; done
 	$(CXX) $(FLAGS) yw2_test.cpp $(SRC) -o out/yw2_test
 	python3 make_yw2.py out/base.fa out/update.fa
 	out/yw2_test out/base.fa out/update.fa out/base.out.fa out/update.out.fa

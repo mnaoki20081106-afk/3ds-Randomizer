@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <array>
 #include <functional>
 #include "Level5Compress.hpp"
 
@@ -512,6 +513,21 @@ int Arc0::FindDir(const std::string &dir) const {
 }
 
 const char *Arc0::NameIn(int dir, uint32_t nameOffsetInFolder) const {
+    if (_union) {
+        // 統合した表の位置 → 差し込んだ名前か、本体の名前表の位置か
+        if (_dirs[dir].fileNameStart < 0) return nullptr;
+        const uint64_t at = uint64_t(_dirs[dir].fileNameStart) + nameOffsetInFolder;
+        for (const NameIns &q : _nameIns)
+            if (at >= q.newPos && at < uint64_t(q.newPos) + q.len) return reinterpret_cast<const char *>(_extraNames.data() + q.extraOff + (at - q.newPos));
+        auto toBase = [&](uint64_t x) {
+            for (const NameIns &q : _nameIns) if (q.newPos + uint64_t(q.len) <= x) x -= q.len;
+            return x;
+        };
+        const uint64_t b = toBase(at), bf = toBase(uint64_t(_dirs[dir].fileNameStart));
+        for (const auto &k : _keptNames)
+            if (k.first == dir) return b - bf < k.second.size() ? reinterpret_cast<const char *>(k.second.data() + (b - bf)) : nullptr;
+        return nullptr;
+    }
     if (!_names.empty()) {
         const size_t at = size_t(_dirs[dir].fileNameStart) + nameOffsetInFolder;
         return at < _names.size() ? reinterpret_cast<const char *>(_names.data() + at) : nullptr;
@@ -607,6 +623,272 @@ bool Arc0::ReadRange(int index, uint64_t offset, void *buf, size_t size) const {
     return _src->Read(_dataOffset + f.offset + offset, buf, size);
 }
 
+// 更新データの fa にだけあるフォルダ・ファイルを足す。
+// 表の形（元の exe の ARC0.Save と同じ決まり）: フォルダ表は CRC 順、ハッシュ表はフォルダの CRC を同じ順で、
+// 1 フォルダのファイルはファイル表で続けて置き CRC 順。足した名前は名前表の後ろに続ける（名前の位置は 4 バイトの数なので届く）。
+// 本体のフォルダ・ファイルの並び・中身・名前の位置は変えない（ファイル番号だけ、足した分ずれる）
+bool Arc0::AddUpdate(const Arc0 &up, Source &joined, uint64_t updateAt, int &added, std::string &error) {
+    added = 0;
+    if (_union) { error = "更新データはもう合わせてあります"; return false; }
+    if (!_crcOk || !up._crcOk) { error = "fa の名前の CRC が合わないので、更新データと合わせられません"; return false; }
+    const int dirCount = int(_dirs.size());
+    const size_t n = FileCount();
+    if (int16_t(RdU16(_header + 0x1A)) != dirCount) { error = "fa のハッシュ表の数がフォルダの数と違います（この形には未対応）"; return false; }
+    for (int i = 1; i < dirCount; i++)
+        if (_dirs[i - 1].crc32 >= _dirs[i].crc32) { error = "fa のフォルダ表が CRC 順ではありません（この形には未対応）"; return false; }
+    const uint64_t baseSize = _src->Size();
+    if (updateAt < baseSize || updateAt % 16 != 0) { error = "更新データをつなぐ位置が不正です"; return false; }
+    // 本体のファイル表を、フォルダごとに隙間・重なりなく並んでいるか確かめる（並べ直しの前提）
+    std::vector<uint16_t> tiling;
+    for (int i = 0; i < dirCount; i++) {
+        if (_dirs[i].fileCount < 0) { error = "fa のフォルダ表が不正です"; return false; }
+        tiling.push_back(uint16_t(i));
+    }
+    std::stable_sort(tiling.begin(), tiling.end(), [&](uint16_t a, uint16_t b) {
+        const size_t fa = _dirs[a].fileCount ? _dirs[a].firstFileIndex : SIZE_MAX, fb = _dirs[b].fileCount ? _dirs[b].firstFileIndex : SIZE_MAX;
+        return fa < fb;
+    });
+    {
+        size_t at = 0;
+        for (uint16_t d : tiling) {
+            if (_dirs[d].fileCount == 0) continue;
+            if (_dirs[d].firstFileIndex != at) { error = "fa のファイル表の並びが想定と違います（この形には未対応）"; return false; }
+            at += size_t(_dirs[d].fileCount);
+        }
+        if (at != n) { error = "fa のファイル表の並びが想定と違います（この形には未対応）"; return false; }
+    }
+
+    // 足すもの
+    struct NewFile {
+        int dir;              // 足した後のフォルダ番号（並べ替え前: 本体は 0..dirCount-1、足したフォルダはその後ろ）
+        uint32_t crc, offset, size;
+        const char *name;
+    };
+    struct NewDir {
+        uint32_t crc;
+        const char *name;
+    };
+    std::vector<NewDir> newDirs;
+    std::vector<NewFile> newFiles;
+    for (int ud = 0; ud < int(up._dirs.size()); ud++) {
+        const char *dn = up._dirNameBlob.c_str() + up._dirNameAt[ud];
+        const int bd = FindDir(dn);
+        int target = bd;
+        if (bd < 0) {
+            target = dirCount + int(newDirs.size());
+            newDirs.push_back({up._dirs[ud].crc32, dn});
+        }
+        const Arc0Dir &d = up._dirs[ud];
+        for (int k = 0; k < d.fileCount; k++) {
+            const size_t idx = size_t(d.firstFileIndex) + k;
+            if (idx >= up.FileCount()) break;
+            const Arc0File f = up.FileAt(int(idx));
+            if (bd >= 0 && FindInDir(bd, f.crc32, nullptr) >= 0) continue;
+            const char *name = up.NameIn(ud, f.nameOffsetInFolder);
+            if (!name) { error = std::string("更新データのファイル名を読めません: ") + dn; return false; }
+            const uint64_t off = updateAt + up._dataOffset + f.offset - _dataOffset;
+            if (off + f.size > 0xFFFFFFFFull) { error = "fa が大きすぎます"; return false; }
+            newFiles.push_back({target, f.crc32, uint32_t(off), f.size, name});
+        }
+    }
+    const size_t total = n + newFiles.size();
+    const int totalDirs = dirCount + int(newDirs.size());
+    if (totalDirs > 0x7FFF) { error = "フォルダが多すぎます"; return false; }
+
+    // 名前は、足すファイルのあるフォルダごとに「そのフォルダの名前のすぐ後ろ」へ差し込み、足したフォルダの名前は最後に置く。
+    // 名前表がフォルダごとにまとまったままなので、書き出した fa も名前表を少しずつ読める
+    const uint64_t baseNames = _nameTableSize;
+    struct Chunk {
+        uint64_t basePos;     // 本体の名前表のこの位置の前に差し込む
+        int dir;              // 足すファイルのある本体のフォルダ（足したフォルダの分は -1）
+        Bytes bytes;
+    };
+    std::vector<Chunk> chunks;
+    std::vector<uint32_t> relOff(newFiles.size());   // 差し込むかたまりの中の位置
+    auto put = [](Bytes &b, const char *s) { const size_t k = std::strlen(s); b.insert(b.end(), s, s + k + 1); };
+    {
+        // 本体のフォルダで足すファイルのあるもの: そのフォルダの最後の名前の始まり（maxStart）より後の、表の中で次の名前の始まりに差し込む
+        std::vector<int> touched;
+        for (const NewFile &f : newFiles)
+            if (f.dir < dirCount && std::find(touched.begin(), touched.end(), f.dir) == touched.end()) touched.push_back(f.dir);
+        std::vector<uint64_t> maxStart(touched.size()), nextStart(touched.size(), baseNames);
+        for (size_t t = 0; t < touched.size(); t++) {
+            const Arc0Dir &d = _dirs[size_t(touched[t])];
+            if (d.fileNameStart < 0) { error = "fa のフォルダ表が不正です"; return false; }
+            uint64_t m = d.dirNameStart >= 0 ? uint64_t(d.dirNameStart) : 0;
+            for (int k = 0; k < d.fileCount; k++) m = std::max<uint64_t>(m, uint64_t(d.fileNameStart) + FileAt(d.firstFileIndex + k).nameOffsetInFolder);
+            maxStart[t] = m;
+        }
+        auto see = [&](uint64_t pos) {
+            for (size_t t = 0; t < touched.size(); t++)
+                if (pos > maxStart[t] && pos < nextStart[t]) nextStart[t] = pos;
+        };
+        if (!touched.empty())
+            for (int di = 0; di < dirCount; di++) {
+                const Arc0Dir &d = _dirs[size_t(di)];
+                if (d.dirNameStart >= 0) see(uint64_t(d.dirNameStart));
+                if (d.fileNameStart < 0) continue;
+                for (int k = 0; k < d.fileCount; k++) see(uint64_t(d.fileNameStart) + FileAt(d.firstFileIndex + k).nameOffsetInFolder);
+            }
+        for (size_t t = 0; t < touched.size(); t++) {
+            Chunk c{nextStart[t], touched[t], Bytes()};
+            for (size_t k = 0; k < newFiles.size(); k++)
+                if (newFiles[k].dir == touched[t]) { relOff[k] = uint32_t(c.bytes.size()); put(c.bytes, newFiles[k].name); }
+            chunks.push_back(std::move(c));
+        }
+        // 足したフォルダ: 最後に、フォルダ名とそのファイル名をまとめて
+        Chunk tail{baseNames, -1, Bytes()};
+        for (size_t i = 0; i < newDirs.size(); i++) {
+            put(tail.bytes, newDirs[i].name);
+            for (size_t k = 0; k < newFiles.size(); k++)
+                if (newFiles[k].dir == dirCount + int(i)) { relOff[k] = uint32_t(tail.bytes.size()); put(tail.bytes, newFiles[k].name); }
+        }
+        if (!tail.bytes.empty()) chunks.push_back(std::move(tail));
+        std::stable_sort(chunks.begin(), chunks.end(), [](const Chunk &x, const Chunk &y) { return x.basePos < y.basePos; });
+    }
+    // 位置の付け替え: 本体の位置 x は、x 以前に差し込んだ分だけ後ろへ
+    std::vector<NameIns> ins;
+    Bytes extra;
+    {
+        uint64_t shift = 0;
+        for (const Chunk &c : chunks) {
+            ins.push_back({uint32_t(c.basePos), uint32_t(c.basePos + shift), uint32_t(extra.size()), uint32_t(c.bytes.size())});
+            extra.insert(extra.end(), c.bytes.begin(), c.bytes.end());
+            shift += c.bytes.size();
+        }
+    }
+    if (baseNames + extra.size() > 0x1FFFFFFFull) { error = "名前表が大きすぎます"; return false; }
+    auto toNew = [&](uint64_t x) {
+        uint64_t add = 0;
+        for (const NameIns &q : ins) if (q.basePos <= x) add += q.len;
+        return x + add;
+    };
+    std::vector<Arc0Dir> dirs(_dirs);
+    std::vector<uint32_t> nameAt(_dirNameAt);
+    std::string blob = _dirNameBlob;
+    for (Arc0Dir &d : dirs) {
+        if (d.dirNameStart >= 0) d.dirNameStart = int32_t(toNew(uint64_t(d.dirNameStart)));
+        if (d.fileNameStart >= 0) d.fileNameStart = int32_t(toNew(uint64_t(d.fileNameStart)));
+    }
+    std::vector<uint32_t> newNameOff(newFiles.size());
+    auto chunkOf = [&](int dir) -> const NameIns * {
+        for (size_t c = 0; c < chunks.size(); c++) if (chunks[c].dir == dir) return &ins[c];
+        return nullptr;
+    };
+    const NameIns *tailIns = chunkOf(-1);
+    {
+        uint64_t at = tailIns ? tailIns->newPos : 0;   // 足したフォルダの名前は、tail の中を順に
+        for (size_t i = 0; i < newDirs.size(); i++) {
+            Arc0Dir d{};
+            d.crc32 = newDirs[i].crc;
+            d.dirNameStart = int32_t(at);
+            at += std::strlen(newDirs[i].name) + 1;
+            d.fileNameStart = int32_t(at);
+            for (size_t k = 0; k < newFiles.size(); k++)
+                if (newFiles[k].dir == dirCount + int(i)) {
+                    newNameOff[k] = uint32_t(tailIns->newPos + relOff[k] - uint64_t(d.fileNameStart));
+                    at = tailIns->newPos + relOff[k] + std::strlen(newFiles[k].name) + 1;
+                }
+            dirs.push_back(d);
+            nameAt.push_back(uint32_t(blob.size()));
+            blob += newDirs[i].name;
+            blob += '\0';
+        }
+    }
+    for (size_t k = 0; k < newFiles.size(); k++) {
+        if (newFiles[k].dir >= dirCount) continue;
+        const NameIns *q = chunkOf(newFiles[k].dir);
+        newNameOff[k] = uint32_t(q->newPos + relOff[k] - uint64_t(dirs[size_t(newFiles[k].dir)].fileNameStart));
+    }
+
+    // ファイル表: 本体の並びのまま、フォルダごとに足すファイルを CRC 順に混ぜる（足したフォルダは最後）。
+    // 後ろから詰める（新しい位置は元の位置より前にならないので、まだ読んでいない所を上書きしない）
+    if (!Room(newFiles.size() * 16 + 4096)) { error = "更新データを合わせる: メモリが足りません"; return false; }
+    static const uint8_t zero16[16] = {};
+    for (size_t i = n; i < total; i++)
+        if (!_fileTable.Append(zero16, 16)) { _fileTable.Truncate(n * 16); error = "更新データを合わせる: メモリが足りません"; return false; }
+    std::vector<int> order(tiling.begin(), tiling.end());
+    for (int i = dirCount; i < totalDirs; i++) order.push_back(i);
+    // 1 フォルダ分ずつ（後ろから）
+    size_t end = total;
+    std::vector<std::array<uint32_t, 4>> tmp;
+    for (size_t oi = order.size(); oi-- > 0;) {
+        const int di = order[oi];
+        Arc0Dir &d = dirs[size_t(di)];
+        tmp.clear();
+        if (di < dirCount)
+            for (int k = 0; k < d.fileCount; k++) {
+                const uint8_t *p = _fileTable.At((size_t(d.firstFileIndex) + k) * 16);
+                tmp.push_back({RdU32(p), RdU32(p + 4), RdU32(p + 8), RdU32(p + 12)});
+            }
+        for (size_t k = 0; k < newFiles.size(); k++)
+            if (newFiles[k].dir == di) tmp.push_back({newFiles[k].crc, newNameOff[k], newFiles[k].offset, newFiles[k].size});
+        std::stable_sort(tmp.begin(), tmp.end(), [](const std::array<uint32_t, 4> &a, const std::array<uint32_t, 4> &b) { return a[0] < b[0]; });
+        if (tmp.size() > 0x7FFF) { error = "1 つのフォルダのファイルが多すぎます"; return false; }
+        const size_t first = end - tmp.size();
+        for (size_t k = 0; k < tmp.size(); k++) {
+            uint8_t *p = _fileTable.AtMut((first + k) * 16);
+            for (int q = 0; q < 4; q++) WrU32(p + q * 4, tmp[k][q]);
+        }
+        if (!tmp.empty() && first > 0xFFFF) { error = "ファイルが多すぎます（この形には未対応）"; return false; }
+        d.firstFileIndex = uint16_t(tmp.empty() ? (first > 0xFFFF ? 0xFFFF : first) : first);
+        d.fileCount = int16_t(tmp.size());
+        end = first;
+    }
+    if (end != 0) { error = "更新データを合わせられません（ファイル表）"; return false; }
+
+    // 足したフォルダのサブフォルダの数・最初のサブフォルダの番号（元の exe の ARC0.Save と同じ決め方。本体のフォルダはそのまま）
+    auto nameOf = [&](int i) { return blob.c_str() + nameAt[size_t(i)]; };
+    for (int i = dirCount; i < totalDirs; i++) {
+        const std::string me = nameOf(i);
+        int sub = 0;
+        for (int j = 0; j < totalDirs; j++) {
+            const char *o = nameOf(j);
+            const size_t ol = std::strlen(o);
+            if (ol <= me.size() || std::strncmp(o, me.c_str(), me.size()) != 0) continue;
+            const char *rest = o + me.size();
+            const char *slash = std::strchr(rest, '/');
+            if (slash && slash[1] == 0) sub++;
+        }
+        dirs[size_t(i)].dirCount = int16_t(sub);
+    }
+    // CRC 順に並べる
+    std::vector<int> byCrc(static_cast<size_t>(totalDirs));
+    for (int i = 0; i < totalDirs; i++) byCrc[size_t(i)] = i;
+    std::stable_sort(byCrc.begin(), byCrc.end(), [&](int a, int b) { return dirs[size_t(a)].crc32 < dirs[size_t(b)].crc32; });
+    std::vector<Arc0Dir> sorted;
+    std::vector<uint32_t> sortedAt;
+    std::vector<int> newIndex(static_cast<size_t>(totalDirs));
+    uint32_t firstDir = 0;
+    for (size_t k = 0; k < byCrc.size(); k++) {
+        Arc0Dir d = dirs[size_t(byCrc[k])];
+        if (k > 0 && sorted.back().crc32 == d.crc32) { error = "更新データのフォルダの CRC が本体と重なっています"; return false; }
+        if (byCrc[k] >= dirCount) d.firstDirIndex = uint16_t(firstDir);
+        firstDir += uint32_t(d.dirCount > 0 ? d.dirCount : 0);
+        newIndex[size_t(byCrc[k])] = int(k);
+        sorted.push_back(d);
+        sortedAt.push_back(nameAt[size_t(byCrc[k])]);
+    }
+    for (auto &k : _keptNames) k.first = newIndex[size_t(k.first)];
+    _dirs = std::move(sorted);
+    _dirNameAt = std::move(sortedAt);
+    _dirNameBlob = std::move(blob);
+    _fileDir.assign(total, 0xFFFF);
+    for (int di = 0; di < totalDirs; di++)
+        for (int k = 0; k < _dirs[size_t(di)].fileCount; k++) _fileDir[size_t(_dirs[size_t(di)].firstFileIndex) + k] = uint16_t(di);
+    SortDirs();
+    _extraNames = std::move(extra);
+    _nameIns = std::move(ins);
+    _baseNameSize = uint32_t(baseNames);
+    _dataEnd = baseSize - _dataOffset;
+    _src = &joined;
+    _addedDirs = int(newDirs.size());
+    _addedFiles = int(newFiles.size());
+    _union = true;
+    added = _addedFiles;
+    return true;
+}
+
 // 書き出し。全ファイル分の作業配列は作らない（数万ファイルあるので、1 件 10 数バイトでも数百 KB になる）。
 // 元のデータ領域をそのまま写し、変えたファイルだけ差し替える。差し替えで大きさが変わったら、後ろを 16 バイト単位でずらす
 // （並び・すき間・共有はそのまま）。ほかと中身を共有しているファイルを変える時は、共有を壊さないよう末尾に足す
@@ -631,27 +913,43 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
         bool reserve = false; // 余裕を取る
         bool original = false;
     };
+    // 本体のデータ領域の大きさ（更新データと合わせた表なら、それより後ろは更新データの fa の中。そこのファイルは必ず末尾に足す）
+    const uint64_t oldDataSize = _union ? _dataEnd : _src->Size() - _dataOffset;
     std::vector<Change> changes;
     for (size_t i = 0; i < n; i++) {
         const Arc0Content c = content(int(i));
-        if (c.kind == Arc0Content::Original && !c.unique && !c.reserve) continue;
         const Arc0File f = FileAt(int(i));
+        const bool outside = f.offset >= oldDataSize;
+        if (c.kind == Arc0Content::Original && !c.unique && !c.reserve && !outside) continue;
         const uint32_t ns = c.kind == Arc0Content::Memory ? uint32_t(c.memory->size()) : c.kind == Arc0Content::External ? c.size : f.size;
-        Change ch{int(i), f.offset, f.size, ns, false};
+        Change ch{int(i), f.offset, f.size, ns, outside};
         ch.reserve = c.reserve;
         ch.original = c.kind == Arc0Content::Original;
         changes.push_back(ch);
     }
-    // ほかのファイルと同じ位置を使っているものは末尾に足す。そうでなければ、元の場所の広さ（次のファイルまで）を調べる
-    const uint64_t oldDataSize = _src->Size() - _dataOffset;
-    for (Change &ch : changes) {
-        uint64_t next = oldDataSize;
-        for (size_t j = 0; j < n; j++) {
+    // ほかのファイルと同じ位置を使っているものは末尾に足す。そうでなければ、元の場所の広さ（次のファイルまで）を調べる。
+    // ファイル表を 1 回だけ見る: 位置の順に並べた変更の中から、そのファイルの位置と同じもの・すぐ前のものを二分探索で探す
+    {
+        std::vector<int> byOff;
+        for (size_t k = 0; k < changes.size(); k++)
+            if (!changes[k].append) byOff.push_back(int(k));
+        std::sort(byOff.begin(), byOff.end(), [&](int a, int b) { return changes[size_t(a)].oldOff < changes[size_t(b)].oldOff; });
+        std::vector<uint64_t> next(changes.size(), oldDataSize);
+        for (size_t j = 0; j < n && !byOff.empty(); j++) {
             const uint32_t off = FileAt(int(j)).offset;
-            if (off == ch.oldOff && int(j) != ch.index) ch.append = true;
-            if (off > ch.oldOff && off < next) next = off;
+            if (off >= oldDataSize) continue;
+            auto lo = std::lower_bound(byOff.begin(), byOff.end(), off, [&](int k, uint32_t o) { return changes[size_t(k)].oldOff < o; });
+            for (auto it = lo; it != byOff.end() && changes[size_t(*it)].oldOff == off; ++it)
+                if (changes[size_t(*it)].index != int(j)) changes[size_t(*it)].append = true;
+            if (lo == byOff.begin()) continue;
+            const uint32_t prevOff = changes[size_t(*(lo - 1))].oldOff;
+            for (auto it = lo; it != byOff.begin() && changes[size_t(*(it - 1))].oldOff == prevOff; --it)
+                if (off < next[size_t(*(it - 1))]) next[size_t(*(it - 1))] = off;
         }
-        ch.oldSlot = next - ch.oldOff;
+        for (size_t k = 0; k < changes.size(); k++)
+            changes[k].oldSlot = changes[k].oldOff < oldDataSize ? next[k] - changes[k].oldOff : 0;
+    }
+    for (Change &ch : changes) {
         // 広がる時は 16 バイト単位で（後ろのファイルの境目の揃い方を変えない）
         const uint64_t want = ch.reserve ? uint64_t(ch.newSize) + ch.newSize / 4 + 16 * 1024 : ch.newSize;
         ch.newSlot = want <= ch.oldSlot ? ch.oldSlot : ch.oldSlot + ((want - ch.oldSlot + 15) & ~uint64_t(15));
@@ -697,12 +995,18 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     };
 
     // 表: [ヘッダー][フォルダ表+ハッシュ表（元のまま）][ファイル表（無圧縮）][名前表（元のまま）][データ]
+    // 更新データと合わせた表では、フォルダ表・ハッシュ表・名前表も作り直す（無圧縮）:
+    // [ヘッダー][フォルダ表][ハッシュ表][ファイル表][名前表（本体のものを展開して + 足した名前）][データ]
     const uint32_t fileBlockSize = uint32_t((4 + n * 16 + 3) & ~size_t(3));
-    const uint64_t dirAndHashSize = _fileOff - _dirOff, namesSize = _dataOffset - _nameOff;
+    const size_t dn = _dirs.size();
+    const uint32_t dirBlockSize = uint32_t((4 + dn * 20 + 3) & ~size_t(3)), hashBlockSize = uint32_t(4 + dn * 4);
+    const uint64_t unionNames = uint64_t(_baseNameSize) + _extraNames.size();
+    const uint64_t dirAndHashSize = _union ? uint64_t(dirBlockSize) + hashBlockSize : _fileOff - _dirOff;
+    const uint64_t namesSize = _union ? (4 + unionNames + 3) & ~uint64_t(3) : _dataOffset - _nameOff;
     uint8_t header[0x48];
     std::memcpy(header, _header, sizeof header);
     const uint32_t dirOff = 0x48;
-    const uint32_t hashOff = dirOff + (_hashOff - _dirOff);
+    const uint32_t hashOff = dirOff + (_union ? dirBlockSize : _hashOff - _dirOff);
     const uint32_t fileOff = dirOff + uint32_t(dirAndHashSize);
     const uint32_t nameOff = fileOff + fileBlockSize;
     uint32_t dataOff = nameOff + uint32_t(namesSize);
@@ -713,6 +1017,20 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
     WrU32(header + 0x0C, fileOff);
     WrU32(header + 0x10, nameOff);
     WrU32(header + 0x14, dataOff);
+    if (_union) {
+        // 数は足した分だけ増やす（元の値の決め方を変えない）。表の大きさ（0x20）も、展開した表が増えた分だけ増やす
+        WrU16(header + 0x18, uint16_t(dn));
+        WrU16(header + 0x1A, uint16_t(dn));
+        WrU32(header + 0x1C, uint32_t(n));
+        // 元の値が元の exe の ARC0.Save と同じ決め方（フォルダ x 24 + ファイル x 16 + 名前表 + 0x20 を 4 の倍数に）なら、同じ決め方で数え直す
+        auto chunk = [](uint64_t dirs, uint64_t files, uint64_t names) { return uint32_t((dirs * 24 + files * 16 + names + 0x20 + 3) & ~uint64_t(3)); };
+        const uint64_t oldDirs = dn - uint64_t(_addedDirs), oldFiles = n - uint64_t(_addedFiles);
+        const uint64_t grow = uint64_t(_addedDirs) * 24 + uint64_t(_addedFiles) * 16 + _extraNames.size();
+        const uint32_t was = RdU32(_header + 0x20);
+        WrU32(header + 0x20, was == chunk(oldDirs, oldFiles, _baseNameSize) ? chunk(dn, n, unionNames) : uint32_t((was + grow + 3) & ~uint64_t(3)));
+        WrU32(header + 0x38, RdU32(_header + 0x38) + uint32_t(_addedDirs));
+        WrU32(header + 0x3C, RdU32(_header + 0x3C) + uint32_t(_addedFiles));
+    }
 
     static const uint8_t zeros[16] = {};
     Bytes buf(kChunk);
@@ -747,8 +1065,63 @@ bool Arc0::Write(Sink &out, const std::function<Arc0Content(int)> &content,
         }
         return out.Write(zeros, fileBlockSize - (4 + n * 16));
     };
-    if (!out.Write(header, sizeof header) || !copy(_src, _dirOff, dirAndHashSize, false) || !writeFileTable() ||
-        !copy(_src, _nameOff, namesSize, false) || !out.Write(zeros, pad)) {
+    auto writeDirs = [&]() {
+        uint8_t e[20];
+        WrU32(e, uint32_t(dn * 20) << 3);
+        if (!out.Write(e, 4)) return false;
+        for (const Arc0Dir &d : _dirs) {
+            WrU32(e, d.crc32);
+            WrU16(e + 4, d.firstDirIndex);
+            WrU16(e + 6, uint16_t(d.dirCount));
+            WrU16(e + 8, d.firstFileIndex);
+            WrU16(e + 10, uint16_t(d.fileCount));
+            WrU32(e + 12, uint32_t(d.fileNameStart));
+            WrU32(e + 16, uint32_t(d.dirNameStart));
+            if (!out.Write(e, 20)) return false;
+        }
+        if (!out.Write(zeros, dirBlockSize - (4 + dn * 20))) return false;
+        WrU32(e, uint32_t(dn * 4) << 3);
+        if (!out.Write(e, 4)) return false;
+        for (const Arc0Dir &d : _dirs) {
+            WrU32(e, d.crc32);
+            if (!out.Write(e, 4)) return false;
+        }
+        return true;
+    };
+    auto writeNames = [&]() {
+        uint8_t e[4];
+        WrU32(e, uint32_t(unionNames) << 3);
+        if (!out.Write(e, 4)) return false;
+        // 本体の名前表を展開しながら写し、決めた位置で足した名前を差し込む
+        bool ok = true;
+        uint64_t got = 0;
+        size_t qi = 0;
+        auto inject = [&]() {
+            while (ok && qi < _nameIns.size() && _nameIns[qi].basePos == got) {
+                ok = _nameIns[qi].len == 0 || out.Write(_extraNames.data() + _nameIns[qi].extraOff, _nameIns[qi].len);
+                qi++;
+            }
+        };
+        if (!Level5StreamFromSource(*_src, _nameOff, _dataOffset - _nameOff, [&](const uint8_t *p, size_t k) {
+                while (ok && k > 0 && got < _baseNameSize) {
+                    inject();
+                    size_t step = size_t(std::min<uint64_t>(k, _baseNameSize - got));
+                    if (qi < _nameIns.size()) step = size_t(std::min<uint64_t>(step, _nameIns[qi].basePos - got));
+                    if (ok && step) ok = out.Write(p, step);
+                    p += step;
+                    k -= step;
+                    got += step;
+                }
+            }) || !ok || got != _baseNameSize)
+            return false;
+        inject();   // 最後（足したフォルダの名前）
+        if (qi != _nameIns.size()) return false;
+        return out.Write(zeros, size_t(namesSize - (4 + unionNames)));
+    };
+    const bool tablesOk = _union ? out.Write(header, sizeof header) && writeDirs() && writeFileTable() && writeNames() && out.Write(zeros, pad)
+                                 : out.Write(header, sizeof header) && copy(_src, _dirOff, dirAndHashSize, false) && writeFileTable() &&
+                                       copy(_src, _nameOff, namesSize, false) && out.Write(zeros, pad);
+    if (!tablesOk) {
         error = "表を書き込めません";
         return false;
     }
