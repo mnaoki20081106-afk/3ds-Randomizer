@@ -160,7 +160,7 @@ int main() {
     }
     // ハフマン: 短い出力なら、でたらめな木でも最後まで展開できるものが多い（成功した分も中身を比べる）
     for (int t = 0; t < 100000; t++) {
-        Bytes in(4 + rng() % 400);
+        Bytes in(5 + rng() % 400);
         for (auto &c : in) c = uint8_t(rng());
         Header(in, 2 + t % 2, 1 + rng() % 40);
         in[4] = uint8_t(rng() % 128);
