@@ -52,6 +52,9 @@ namespace App {
     bool RemoveGenerated();
     // 生成中に入れ替えられなかった fa を入れ替える（ゲームが fa を開く前、PatchProcess で呼ぶ）
     void ApplyPendingFa();
+    // メニューの下の帯に出す、ランダム化の状態
+    enum class BandState { Original, Applied, NextApply, NextOriginal };
+    BandState CurrentBandState();
     // 一時的: 前の版で作った fa の属性ダメージの種類だけ直す（999 ダメージのバグ。ランダム化の中身は変えない）
     void RepairAttributes();
     // ランダム化の保存・リストア（スロット 1〜10）。管理: 名前を変える・詳しく見る・消す

@@ -42,7 +42,8 @@ CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++20 -Wno-psabi
 ASFLAGS		:=	$(ARCH)
 LDFLAGS		:= -T $(TOPDIR)/3gx.ld $(ARCH) -Os -Wl,--gc-sections,--strip-discarded,--strip-debug,-Map,$(OUTPUT).map \
 			-Wl,--wrap=_ZN18CTRPluginFramework4Icon10DrawFolderEii \
-			-Wl,--wrap=_ZN18CTRPluginFramework4Icon10DrawFolderERNS_6VectorIiEE
+			-Wl,--wrap=_ZN18CTRPluginFramework4Icon10DrawFolderERNS_6VectorIiEE \
+			-Wl,--wrap=_ZNK18CTRPluginFramework6Window4DrawEv
 
 LIBS		:= -lctrpf -lctru -lm
 LIBDIRS		:= 	$(CTRPFLIB) $(CTRULIB) $(TOPDIR) $(PORTLIBS)
@@ -116,6 +117,7 @@ $(OUTPUT).3gx : $(OFILES)
 #---------------------------------------------------------------------------------
 	@echo creating $(notdir $@)
 	@if $(PREFIX)nm $(word 1, $^) | grep -q __wrap__ZN18CTRPluginFramework4Icon10DrawFolder; then echo "folder icon: replaced"; else echo "folder icon: NOT replaced (DrawFolder not called from outside)"; fi
+	@if $(PREFIX)nm $(word 1, $^) | grep -q __wrap__ZNK18CTRPluginFramework6Window4DrawEv; then echo "menu band: added"; else echo "menu band: NOT added"; fi
 	@if grep -q 'libctrpf.a(KeyboardImpl' $(OUTPUT).map; then echo "japanese keyboard: NOT used (library KeyboardImpl linked)"; elif $(PREFIX)nm $(word 1, $^) | grep -q _RunJapanese; then echo "japanese keyboard: used"; else echo "japanese keyboard: NOT used"; fi
 	@3gxtool -s -d $(word 1, $^) $(TOPDIR)/$(PLGINFO) $@
 

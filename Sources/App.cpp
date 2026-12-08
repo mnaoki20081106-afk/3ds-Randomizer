@@ -308,6 +308,22 @@ std::string CurrentFaPath() {
     const std::string path = std::string(BaseDir()) + "/" + FaName(), tmp = path + ".tmp";
     return (SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(tmp) > 0) ? tmp : path;
 }
+
+std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
+// メニューの下の帯に出す状態。描画は別のスレッドなので、ここでは値を置くだけ（描画の時は SD を見ない）
+bool g_bootApplied = false;   // 起動した時に、ゲームがランダム化した fa を読む状態だったか
+bool g_changedNow = false;    // 起動してから fa を作った・戻した・直した
+volatile int g_band = int(BandState::Original);
+// SD を開いた状態で呼ぶ
+void UpdateBand() {
+    const std::string path = Join(BaseDir(), FaName());
+    const bool pending = SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(path + ".tmp") > 0;
+    const bool now = pending || SdFileSize(path) > 0;
+    BandState s;
+    if (!now) s = g_bootApplied ? BandState::NextOriginal : BandState::Original;
+    else s = (pending || g_changedNow || !g_bootApplied) ? BandState::NextApply : BandState::Applied;
+    g_band = int(s);
+}
 // SD のファイルの CRC32（無ければ false）
 bool SdCrc(const std::string &path, u32 &crc, u64 &size) {
     Handle h;
@@ -558,7 +574,6 @@ private:
     std::string _botTitle = "生成中";
 };
 
-std::string Join(const char *dir, const char *name) { return std::string(dir) + "/" + name; }
 
 // 1 つの fa を .tmp に書き出す（名前を変えるのは 2 段目が終わってから。途中で失敗したら .tmp を消す）
 bool WriteFa(const rnd::Arc0 &arc, const std::function<rnd::Arc0Content(int)> &content, const char *dir, u8 *buf, size_t cap,
@@ -1015,6 +1030,8 @@ bool Generate() {
     bool ok = OpenSd();
     if (!ok) error = "SD を開けません";
     else ok = DoGenerate(error, report);
+    if (ok) g_changedNow = true;
+    if (g_sdmc) UpdateBand();
     CloseSd();
     fsExit();
     Trace(ok ? std::string("完了") : "失敗: " + error);
@@ -1095,7 +1112,7 @@ void RepairAttributes() {
         } else {
             int fixed = 0;
             const int r = RepairAttrFa(target, fixed, error);
-            if (r == 1) msg = Utils::Format("直しました（%d 体）\nゲームを起動し直すと反映されます", fixed);
+            if (r == 1) { msg = Utils::Format("直しました（%d 体）\nゲームを起動し直すと反映されます", fixed); g_changedNow = true; }
             else if (r == 0) msg = "直す所はありませんでした（すでに直っています）";
             else if (r == -1) {
                 Handle h;
@@ -1108,6 +1125,7 @@ void RepairAttributes() {
                 }
             } else msg = "直せませんでした: " + error;
         }
+        UpdateBand();
         CloseSd();
     } else {
         msg = "SD を開けません";
@@ -1463,7 +1481,10 @@ void RestoreSlotEntry() {
                      "よろしいですか？", DialogType::DialogYesNo))()) return;
     std::string error;
     Trace(Utils::Format("リストア スロット %d", slot + 1));
-    if (!DoRestoreSlot(slot, error)) { ShowFailure("戻せませんでした", error); return; }
+    const bool restored = DoRestoreSlot(slot, error);
+    if (restored) g_changedNow = true;
+    UpdateBand();
+    if (!restored) { ShowFailure("戻せませんでした", error); return; }
     std::vector<std::string>().swap(g_trace);
     MessageBox("保存したランダム化に戻す", SlotTitle(slot, header) + " のランダム化に戻しました\nゲームを起動し直すと反映されます")();
 }
@@ -1599,10 +1620,14 @@ void ApplyPendingFa() {
             std::string error;
             if (RepairAttrFa(path, fixed, error) != -1) SdDelete(path + kFixSuffix);
         }
+        g_bootApplied = SdFileSize(path) > 0;   // ゲームはこの後、この fa を読む
+        UpdateBand();
         CloseSd();
     }
     fsExit();
 }
+
+BandState CurrentBandState() { return BandState(g_band); }
 
 bool RemoveGenerated() {
     if (!(MessageBox("生成した fa を消す", "SD の " + std::string(FaName()) + "（本体・更新データ用）を消して、元のゲームに戻します。\nよろしいですか？",
@@ -1617,6 +1642,7 @@ bool RemoveGenerated() {
             SdDelete(p + kReadySuffix);
             SdDelete(p + kFixSuffix);
         }
+        UpdateBand();
         CloseSd();
     }
     fsExit();
