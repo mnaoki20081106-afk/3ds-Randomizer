@@ -18,7 +18,7 @@ struct YokaiInfo {
 };
 
 // fa の表（chara_param・chara_base・combine_config）から、スカウトできる妖怪・固定の妖怪を読む
-// game が YW1 なら、fa は Yw1Randomizer::KeepNames で開いておく
+// game が YW1 なら、fa は Yw1Randomizer::KeepNames で開いておく（YW3 は Yw3Randomizer::KeepNames で開き、更新データを足した統合の fa）
 bool LoadYokaiInfo(FileStore &store, std::vector<YokaiInfo> &out, std::string &error, GameKind game = GameKind::YW2);
 // 読み込んだ（またはランダム化した）表から、1 体ずつ渡す
 void ForEachYokaiInfo(const GameView &v, const std::function<void(const YokaiInfo &)> &fn);

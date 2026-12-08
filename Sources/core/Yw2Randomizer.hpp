@@ -54,6 +54,12 @@ struct Options {
     bool shop = false;
     bool avoidBlocked = false;
     bool unlockUnscoutable = false;
+    // スキヤキだけ: バスターズT の技（A・X・Y）・必殺技・スキル（元の YW3 と同じく、変更しない / 受け継ぐ / ランダム）
+    Mode btA = Mode::Unchanged;
+    Mode btX = Mode::Unchanged;
+    Mode btY = Mode::Unchanged;
+    Mode btSoultimate = Mode::Unchanged;
+    Mode btSkill = Mode::Unchanged;
 };
 
 struct Yokai {
@@ -153,7 +159,7 @@ int FixAttributeTypes(Bytes &param);
 class JpNames;
 
 // どのゲームの表か（名前の表・種族の並びが違う）
-enum class GameKind : uint8_t { YW2, YW1 };
+enum class GameKind : uint8_t { YW2, YW1, YW3 };
 // 検索・名前で使う、読んだ（またはランダム化した）妖怪・進化・合体
 struct GameView {
     GameKind game = GameKind::YW2;
@@ -161,6 +167,7 @@ struct GameView {
     const std::vector<Evolution> *evolutions = nullptr;
     const std::vector<Fusion> *fusions = nullptr;
     const JpNames *names = nullptr;
+    const std::vector<uint32_t> *btIds = nullptr;   // スキヤキ: 妖怪が今持っているバスターズT の技・スキル（名前を読む用）
 };
 
 class Yw2Randomizer {

@@ -295,8 +295,11 @@ Choices RowChoices(int row) {
     c.keys.push_back("");
     // 初代に「かいま」は無い
     const int lastTribe = Game::Current().id == Game::Id::YW1 ? 8 : 9;
-    if (row == 0) for (int t = 1; t <= lastTribe; t++) { c.labels.push_back(rnd::TribeName(t)); c.keys.push_back(std::to_string(t)); }
-    else if (row == 1) for (int k = 0; k < 6; k++) { c.labels.push_back(std::string(1, rnd::RankLetter(k))); c.keys.push_back(std::to_string(k)); }   // E〜S
+    if (row == 0) {
+        for (int t = 1; t <= lastTribe; t++) { c.labels.push_back(rnd::TribeName(t)); c.keys.push_back(std::to_string(t)); }
+        if (Game::Current().id == Game::Id::YW3)   // スキヤキ: エンマ・ハグレ
+            for (int t = 11; t <= 12; t++) { c.labels.push_back(rnd::TribeName(t)); c.keys.push_back(std::to_string(t)); }
+    } else if (row == 1) for (int k = 0; k < 6; k++) { c.labels.push_back(std::string(1, rnd::RankLetter(k))); c.keys.push_back(std::to_string(k)); }   // E〜S
     else if (row == 2)
         for (rnd::Rarity r : {rnd::Rarity::Normal, rnd::Rarity::Rare, rnd::Rarity::Legend}) {
             c.labels.push_back(rnd::RarityName(r));

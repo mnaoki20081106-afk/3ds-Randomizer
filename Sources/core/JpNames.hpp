@@ -13,7 +13,8 @@
 #include "Yw2Tables.hpp"
 
 namespace rnd {
-enum class NameKind : uint8_t { Yokai, Command, Skill, Item, Count };
+// BtCommand・BtSkill はスキヤキのバスターズT の技（A・X・Y・必殺技）とスキル
+enum class NameKind : uint8_t { Yokai, Command, Skill, Item, BtCommand, BtSkill, Count };
 
 class JpNames {
 public:

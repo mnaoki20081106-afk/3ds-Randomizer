@@ -50,13 +50,14 @@ bool LoadFile(FileStore &store, const char *path, const char *what, Bytes &out, 
 }
 // 名前の番号の表（番号 → 名前の番号）を読む。fit(項目名) が true の項目の 0 番目・1 番目
 bool ReadLinks(FileStore &store, const char *path, const char *what, const std::vector<uint32_t> &wanted,
-               bool (*fit)(const char *), std::vector<uint32_t> &ids, std::vector<uint32_t> &nameIds, std::string &error) {
+               bool (*fit)(const char *), std::vector<uint32_t> &ids, std::vector<uint32_t> &nameIds, std::string &error,
+               size_t nameCol = 1) {
     Bytes data;
     CfgBin cfg;
     if (!LoadFile(store, path, what, data, cfg, error)) return false;
     cfg.ForEach([&](const char *name, const CfgBin::Entry &e) {
-        if (e.count < 2 || !fit(name) || e.TypeOf(0) != CfgBin::Int || e.TypeOf(1) != CfgBin::Int) return;
-        const uint32_t id = e.U32(0), nameId = e.U32(1);
+        if (size_t(e.count) <= nameCol || !fit(name) || e.TypeOf(0) != CfgBin::Int || e.TypeOf(nameCol) != CfgBin::Int) return;
+        const uint32_t id = e.U32(0), nameId = e.U32(nameCol);
         if (nameId == 0 || (!wanted.empty() && !Has(wanted, id))) return;
         ids.push_back(id);
         nameIds.push_back(nameId);
@@ -72,6 +73,16 @@ bool IsItem(const char *n) {
     auto ends = [&](const char *s) { const size_t k = std::strlen(s); return len >= k && std::strcmp(n + len - k, s) == 0; };
     if (ends("_BEGIN") || ends("_END")) return false;
     return std::strcmp(n, "ITEM_INDEX") != 0 && std::strncmp(n, "ITEM_EQUIP_COND", 15) != 0;
+}
+// スキヤキの技: skill/skill_config の SKILL_CONFIG_INFO（番号, …, 3 番目が名前の番号）
+bool IsSkillConfig(const char *n) { return std::strcmp(n, "SKILL_CONFIG_INFO") == 0; }
+bool IsTechnic(const char *n) { return std::strcmp(n, "HACKSLASH_TECHNIC_INFO") == 0; }
+// スキヤキのアイテム: 品物の表だけ（_REF_ の結び付けの表・装備の条件・フラグの表は除く）
+bool IsItem3(const char *n) {
+    static const char *const k[] = {"ITEM_CONSUME", "ITEM_CREATURE", "ITEM_EQUIPMENT", "ITEM_HACKSLASH_BATTLE", "ITEM_HACKSLASH_EQUIPMENT",
+                                    "ITEM_HIDDEN_TREASURE", "ITEM_IMPORTANT", "ITEM_SOUL"};
+    for (const char *s : k) if (std::strcmp(n, s) == 0) return true;
+    return false;
 }
 } // namespace
 
@@ -127,7 +138,7 @@ bool JpNames::Load(FileStore &store, const GameView &v, std::string &error) {
     _pool.reserve(kPool);
     std::string errors;
     auto fail = [&](const char *what, const std::string &e) { errors += std::string(errors.empty() ? "" : "\n") + what + ": " + e; };
-    const bool yw1 = v.game == GameKind::YW1;
+    const bool yw1 = v.game == GameKind::YW1, yw3 = v.game == GameKind::YW3;
     const std::vector<Yokai> &yokais = *v.yokais;
 
     // ファイルの場所（真打は決まった名前。初代は版の番号が付くので頭で探す）
@@ -142,6 +153,20 @@ bool JpNames::Load(FileStore &store, const GameView &v, std::string &error) {
         ability = Yw1File(store, "data/res/character/", "chara_ability");
         itemConfig = Yw1File(store, "data/res/item/", "item_config");
     }
+    std::string btTechnic, btTechnicText, btAbility, btAbilityText;
+    if (yw3) {
+        charaText = Yw1File(store, "data/res/text/", "chara_text");
+        skillText = Yw1File(store, "data/res/text/", "skill_text");
+        abilityText = Yw1File(store, "data/res/text/", "chara_ability_text");
+        itemText = Yw1File(store, "data/res/text/", "item_text");
+        command = Yw1File(store, "data/res/skill/", "skill_config");
+        ability = Yw1File(store, "data/res/skill/", "chara_ability");
+        itemConfig = Yw1File(store, "data/res/item/", "item_config");
+        btTechnic = Yw1File(store, "data/res/hackslash/", "hackslash_technic", "menu");
+        btTechnicText = Yw1File(store, "data/res/text/hackslash/", "hackslash_technic_text");
+        btAbility = Yw1File(store, "data/res/hackslash/", "hackslash_chara_ability");
+        btAbilityText = Yw1File(store, "data/res/text/hackslash/", "hackslash_chara_ability_text");
+    }
     auto missing = [](const std::string &p) { return p.empty() ? "のファイルが fa にありません" : ""; };
 
     // 妖怪: 名前の番号は chara_base から読んである
@@ -153,20 +178,24 @@ bool JpNames::Load(FileStore &store, const GameView &v, std::string &error) {
         else if (!Resolve(store, charaText.c_str(), links, NameKind::Yokai, e)) fail("妖怪", e);
     }
     // 技・スキル・アイテム: 英語名の表にある番号と、妖怪が今持っている番号（初代のアイテムは全部）
-    struct Part { NameKind kind; const char *what; const std::string *config, *text; bool (*fit)(const char *); };
+    struct Part { NameKind kind; const char *what; const std::string *config, *text; bool (*fit)(const char *); size_t col; };
     const Part parts[] = {
-        {NameKind::Command, "技", &command, &skillText, IsCommand},
-        {NameKind::Skill, "スキル", &ability, &abilityText, IsAbility},
-        {NameKind::Item, "アイテム", &itemConfig, &itemText, IsItem},
+        {NameKind::Command, "技", &command, &skillText, yw3 ? IsSkillConfig : IsCommand, size_t(yw3 ? 3 : 1)},
+        {NameKind::Skill, "スキル", &ability, &abilityText, IsAbility, 1},
+        {NameKind::Item, "アイテム", &itemConfig, &itemText, yw3 ? IsItem3 : IsItem, 1},
+        {NameKind::BtCommand, "バスターズT の技", &btTechnic, &btTechnicText, IsTechnic, 1},
+        {NameKind::BtSkill, "バスターズT のスキル", &btAbility, &btAbilityText, IsAbility, 1},
     };
     for (const Part &p : parts) {
+        const bool bt = p.kind == NameKind::BtCommand || p.kind == NameKind::BtSkill;
+        if (bt && !yw3) continue;
         if (p.config->empty() || p.text->empty()) { fail(p.what, "表のファイルが fa にありません"); continue; }
         std::vector<uint32_t> wanted;
         bool all = false;
         switch (p.kind) {
         case NameKind::Command:
-            if (yw1) {
-                const ykw::GameTables &t = ykw::kYW1;
+            if (yw1 || yw3) {
+                const ykw::GameTables &t = yw3 ? ykw::kYW3 : ykw::kYW1;
                 AddAllT(wanted, t.attacks, t.attacksCount);
                 AddAllT(wanted, t.techniques, t.techniquesCount);
                 AddAllT(wanted, t.inspirits, t.inspiritsCount);
@@ -180,13 +209,22 @@ bool JpNames::Load(FileStore &store, const GameView &v, std::string &error) {
             for (const Yokai &y : yokais) { wanted.push_back(y.attack); wanted.push_back(y.technique); wanted.push_back(y.inspirit); wanted.push_back(y.soultimate); }
             break;
         case NameKind::Skill:
-            if (yw1) AddAllT(wanted, ykw::kYW1.skills, ykw::kYW1.skillsCount);
+            if (yw1 || yw3) { const ykw::GameTables &t = yw3 ? ykw::kYW3 : ykw::kYW1; AddAllT(wanted, t.skills, t.skillsCount); }
             else AddAll(wanted, yw2::kSkills, yw2::kSkillsCount);
             for (const Yokai &y : yokais) wanted.push_back(y.skill);
             break;
+        case NameKind::BtCommand:
+            AddAllT(wanted, ykw::kYW3.btAttacks, ykw::kYW3.btAttacksCount);
+            AddAllT(wanted, ykw::kYW3.btSoultimates, ykw::kYW3.btSoultimatesCount);
+            if (v.btIds) wanted.insert(wanted.end(), v.btIds->begin(), v.btIds->end());
+            break;
+        case NameKind::BtSkill:
+            AddAllT(wanted, ykw::kYW3.btSkills, ykw::kYW3.btSkillsCount);
+            if (v.btIds) wanted.insert(wanted.end(), v.btIds->begin(), v.btIds->end());
+            break;
         default:
-            all = yw1;
-            if (!yw1) AddAll(wanted, yw2::kItems, yw2::kItemsCount);
+            all = yw1 || yw3;
+            if (!all) AddAll(wanted, yw2::kItems, yw2::kItemsCount);
             for (const Yokai &y : yokais) { wanted.push_back(y.drop[0]); wanted.push_back(y.drop[1]); }
             if (v.fusions) for (const Fusion &f : *v.fusions) if (f.materialIsItem) wanted.push_back(f.material);
             break;
@@ -194,7 +232,7 @@ bool JpNames::Load(FileStore &store, const GameView &v, std::string &error) {
         SortUnique(wanted);
         std::vector<uint32_t> ids, nameIds;
         std::string e;
-        if (!ReadLinks(store, p.config->c_str(), p.what, all ? std::vector<uint32_t>() : wanted, p.fit, ids, nameIds, e)) { fail(p.what, e); continue; }
+        if (!ReadLinks(store, p.config->c_str(), p.what, all ? std::vector<uint32_t>() : wanted, p.fit, ids, nameIds, e, p.col)) { fail(p.what, e); continue; }
         std::vector<uint32_t>().swap(wanted);
         std::vector<Link> links(ids.size());
         for (size_t i = 0; i < ids.size(); i++) links[i] = {nameIds[i], ids[i]};
@@ -214,9 +252,13 @@ const char *JpNames::Find(NameKind k, uint32_t id) const {
 }
 
 std::string JpNames::Summary() const {
-    char buf[128];
+    char buf[192];
     std::snprintf(buf, sizeof buf, "日本語名: 妖怪 %u / 技 %u / スキル %u / アイテム %u", unsigned(Count(NameKind::Yokai)),
                   unsigned(Count(NameKind::Command)), unsigned(Count(NameKind::Skill)), unsigned(Count(NameKind::Item)));
+    if (Count(NameKind::BtCommand) || Count(NameKind::BtSkill)) {
+        const size_t n = std::strlen(buf);
+        std::snprintf(buf + n, sizeof buf - n, " / バスターズT %u", unsigned(Count(NameKind::BtCommand) + Count(NameKind::BtSkill)));
+    }
     return buf;
 }
 
@@ -273,14 +315,14 @@ std::string NameFor(const JpNames *names, GameKind game, NameKind k, uint32_t id
     if (id == 0) return "なし";
     if (k == NameKind::Yokai) return YokaiNameFor(names, game, id);
     if (names) if (const char *s = names->Find(k, id)) return s;
-    if (const char *s = game == GameKind::YW1 ? Yw1English(k, id) : Yw2English(k, id)) return s;
+    if (game != GameKind::YW3) if (const char *s = game == GameKind::YW1 ? Yw1English(k, id) : Yw2English(k, id)) return s;
     return Hex(id);
 }
 
 std::string YokaiNameFor(const JpNames *names, GameKind game, uint32_t paramId) {
     if (game == GameKind::YW2) return YokaiDisplayName(names, paramId);
     if (names) if (const char *s = names->Find(NameKind::Yokai, paramId)) return s;
-    if (const char *s = Yw1English(NameKind::Yokai, paramId)) return s;
+    if (game == GameKind::YW1) if (const char *s = Yw1English(NameKind::Yokai, paramId)) return s;
     return Hex(paramId);
 }
 } // namespace rnd

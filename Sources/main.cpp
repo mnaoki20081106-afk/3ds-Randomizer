@@ -65,7 +65,7 @@ static void AddCommon(PluginMenu &menu, MenuFolder *test) {
     menu += settings;
 }
 
-// ランダム化にまだ対応していないゲーム（妖怪ウォッチ・妖怪ウォッチ3）: 解析用の機能だけ
+// ランダム化にまだ対応していないゲーム: 解析用の機能だけ
 static void InitPreparingMenu(PluginMenu &menu) {
     AddCommon(menu, new MenuFolder("テスト", "このゲームのランダム化は準備中です。解析のため「名前の表を書き出す」の結果を送ってください"));
 }
@@ -87,6 +87,7 @@ static void InitMenu(PluginMenu &menu) {
     menu += new MenuEntry("999ダメージバグを直す", nullptr, [](MenuEntry *) { App::RepairAttributes(); },
                           "ストーリーを既に始めていて、ほかのランダマイザーで作った fa からこの 3gx に移った人向け。\n"
                           "妖術が 999 ダメージになるバグを直す（属性ダメージの欄の種類だけを書き換える）。\n"
+                          "（スキヤキはまだ未対応）\n"
                           "注意: ランダム化された妖怪・ステータス・技・ショップ・宝箱などはそのまま。\n"
                           "作り直さないので、今のセーブデータのまま遊べる");
 
@@ -119,7 +120,7 @@ int main(void) {
     menu->ShowWelcomeMessage(false);
 
     if (game.id == Game::Id::YW2) InitMenu(*menu);
-    else if (game.id == Game::Id::YW1) InitMenu(*menu);
+    else if (game.id == Game::Id::YW1 || game.id == Game::Id::YW3) InitMenu(*menu);
     else InitPreparingMenu(*menu);
     Process::SetProcessEventCallback(OnProcessEvent);
 

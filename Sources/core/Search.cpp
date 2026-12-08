@@ -5,6 +5,7 @@
 #include "JpNames.hpp"
 #include "Yw2Tables.hpp"
 #include "Yw1Randomizer.hpp"
+#include "Yw3Randomizer.hpp"
 
 namespace rnd {
 namespace {
@@ -21,8 +22,8 @@ std::string Hex(uint32_t id) {
 
 const char *TribeName(int tribe) {
     // 元の exe の並び（Untribe, Brave, Mysterious, Tough, Charming, Heartful, Shady, Eerie, Slippery, Wicked, Boss）
-    static const char *const kJa[] = {"なし", "イサマシ", "フシギ", "ゴーケツ", "プリチー", "ポカポカ", "ウスラカゲ", "ブキミー", "ニョロロン", "かいま", "ボス"};
-    if (tribe >= 0 && tribe < 11) return kJa[tribe];
+    static const char *const kJa[] = {"なし", "イサマシ", "フシギ", "ゴーケツ", "プリチー", "ポカポカ", "ウスラカゲ", "ブキミー", "ニョロロン", "かいま", "ボス", "エンマ", "ハグレ"};
+    if (tribe >= 0 && tribe < 13) return kJa[tribe];
     if (tribe >= 0 && size_t(tribe) < yw2::kTribesCount) return yw2::kTribes[tribe];
     return "?";
 }
@@ -72,7 +73,9 @@ void ForEachYokaiInfo(const GameView &v, const std::function<void(const YokaiInf
         YokaiInfo i;
         i.name = YokaiName(y.paramId);
         // 初代の種族 9 はボス（真打の並びでは 10）
+        // スキヤキは 10 エンマ・11 ハグレ・12 ボス（ここの並びでは 11・12・10）
         i.tribe = v.game == GameKind::YW1 && y.tribe == 9 ? 10 : y.tribe;
+        if (v.game == GameKind::YW3) i.tribe = y.tribe == 12 ? 10 : y.tribe == 10 ? 11 : y.tribe == 11 ? 12 : y.tribe;
         i.rank = y.rank;
         i.rare = y.isRare;
         i.legendary = y.isLegendary;
@@ -112,6 +115,15 @@ bool WithLoaded(FileStore &store, GameKind game, std::string &error, const std::
         if (!r.LoadOnly(error)) return false;
         store.DropCache();   // 妖怪の表は r に写してあるので、名前を読む前にメモリを空ける
         const bool jp = names.Load(store, r.View(), e);   // 読めなかった物は英語名
+        r.SetNames(&names);
+        fn(r.View(), jp);
+        return true;
+    }
+    if (game == GameKind::YW3) {
+        Yw3Randomizer r(store, none);
+        if (!r.LoadOnly(error)) return false;
+        store.DropCache();
+        const bool jp = names.Load(store, r.View(), e);
         r.SetNames(&names);
         fn(r.View(), jp);
         return true;

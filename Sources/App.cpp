@@ -16,6 +16,7 @@
 #include "Arc0Walk.hpp"
 #include "Xpck.hpp"
 #include "Yw1Randomizer.hpp"
+#include "Yw3Randomizer.hpp"
 #include "Game.hpp"
 #include "JpNames.hpp"
 #include "SaveSlot.hpp"
@@ -41,12 +42,20 @@ const char *BaseDir() { static const std::string s = Utils::Format("/luma/titles
 const char *UpdateDir() { static const std::string s = Utils::Format("/luma/titles/%016llX/romfs", (unsigned long long)Game::UpdateTitle()); return s.c_str(); }
 const char *FaName() { return Game::Current().faName; }
 bool IsYw1() { return Game::Current().id == Game::Id::YW1; }
-rnd::GameKind GameKindNow() { return IsYw1() ? rnd::GameKind::YW1 : rnd::GameKind::YW2; }
-// fa を開く時に名前を残すフォルダ（初代は表の名前に版の番号が付くので、表のフォルダの名前を残す）
-std::vector<std::string> KeepNames() { return IsYw1() ? rnd::Yw1Randomizer::KeepNames() : std::vector<std::string>{"data/res/shop/"}; }
+bool IsYw3() { return Game::Current().id == Game::Id::YW3; }
+rnd::GameKind GameKindNow() { return IsYw1() ? rnd::GameKind::YW1 : IsYw3() ? rnd::GameKind::YW3 : rnd::GameKind::YW2; }
+// fa を開く時に名前を残すフォルダ（初代・スキヤキは表の名前に版の番号が付くので、表のフォルダの名前を残す）
+std::vector<std::string> KeepNames() {
+    if (IsYw1()) return rnd::Yw1Randomizer::KeepNames();
+    if (IsYw3()) return rnd::Yw3Randomizer::KeepNames();
+    return std::vector<std::string>{"data/res/shop/"};
+}
+// 更新データの fa を開く時に名前を残すフォルダ（スキヤキは本体の表に足すので全部）
+std::vector<std::string> UpdateKeepNames() { return IsYw3() ? rnd::Yw3Randomizer::UpdateKeepNames() : KeepNames(); }
 // ランダム化が書き換えるファイルに印を付ける（保存・復元で使う一覧）
 void MarkTouched(rnd::FileStore &store) {
     if (IsYw1()) rnd::Yw1Randomizer::MarkTouched(store);
+    else if (IsYw3()) rnd::Yw3Randomizer::MarkTouched(store);
     else store.MarkTouched();
 }
 constexpr const char *kReadySuffix = ".ready";
@@ -70,6 +79,20 @@ void Trace(const std::string &line) {
     if (g_trace.size() >= 20) g_trace.erase(g_trace.begin());   // 最後の 20 行だけ
     g_trace.push_back(Utils::Format("%lu.%01lus 空き%uKB ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000 / 100),
                                     unsigned(SampleFree() >> 10)) + line);
+}
+
+// スキヤキ: 更新データにだけあるファイル（新しいフォルダ・ショップなど）も本体の fa の表に足す（統合の fa）。
+// Luma の LayeredFS は rom: と patch:（更新データ）の両方を SD の 1 つの fa に向けるので、両方の中身を 1 つに入れる。
+// 足したファイルの中身は joined（本体の後ろに更新データをつないだもの）から読む。真打・初代では何もしない
+bool JoinUpdate(rnd::Arc0 &base, rnd::Arc0 &update, rnd::Source &baseSrc, rnd::Source &updSrc, std::unique_ptr<rnd::JoinSource> &joined,
+                std::string &error) {
+    if (!IsYw3()) return true;
+    const uint64_t at = (baseSrc.Size() + 15) & ~uint64_t(15);
+    joined.reset(new rnd::JoinSource(baseSrc, updSrc, at));
+    int added = 0;
+    if (!base.AddUpdate(update, *joined, at, added, error)) { error = "更新データの fa を本体の表に足せません: " + error; return false; }
+    Trace(Utils::Format("  更新データにだけあるファイル %d 個を表に足しました", added));
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +139,12 @@ const Item kItems[] = {
     {"shop", "ショップ", Kind::Rand2, 3, -1, "お店の品物をランダムにする（クエストで要る物は変えない）", B2(shop)},
     {"avoidBlocked", "ストーリーで詰まらない様に修正", Kind::Check, 3, -1, "ストーリーで特定の妖怪・アイテムが要る所を、\n手に入る物に変える（ランダム化するならおすすめ）", B2(avoidBlocked)},
     {"unlockUnscoutable", "仲間にできない妖怪を解禁", Kind::Check, 3, -1, "本来は仲間にできない一部の妖怪を、仲間にできるようにする", B2(unlockUnscoutable)},
+    // スキヤキだけ: バスターズT（後ろに足す。親の番号を変えないため）
+    {"btA", "バスターズT: A のわざ", Kind::Mode3, 1, -1, "バスターズT の A ボタンのわざを変える（A・X・Y は互いに違うわざ）。\nランダム(進化連動): 進化した後も進化前と同じ", M3(btA)},
+    {"btX", "バスターズT: X のわざ", Kind::Mode3, 1, -1, "バスターズT の X ボタンのわざを変える。\nランダム(進化連動): 進化した後も進化前と同じ", M3(btX)},
+    {"btY", "バスターズT: Y のわざ", Kind::Mode3, 1, -1, "バスターズT の Y ボタンのわざを変える。\nランダム(進化連動): 進化した後も進化前と同じ", M3(btY)},
+    {"btSoultimate", "バスターズT: ひっさつわざ", Kind::Mode3, 1, -1, "バスターズT のひっさつわざを変える。\nランダム(進化連動): 進化した後も進化前と同じ", M3(btSoultimate)},
+    {"btSkill", "バスターズT: スキル", Kind::Mode3, 1, -1, "バスターズT のスキルを変える。\nランダム(進化連動): 進化した後も進化前と同じ", M3(btSkill)},
 };
 constexpr int kItemCount = int(sizeof kItems / sizeof kItems[0]);
 
@@ -673,19 +702,23 @@ bool DoGenerate(std::string &error, std::string &report) {
     const std::vector<std::string> keep = KeepNames();
     if (!base.Open(baseSrc, error, keep)) { error = "本体の fa: " + error; return false; }
     Trace(Utils::Format("  本体の fa: %u ファイル", unsigned(base.FileCount())));
-    if (hasUpdate && !update.Open(updSrc, error, keep)) { error = "更新データの fa: " + error; return false; }
+    if (hasUpdate && !update.Open(updSrc, error, UpdateKeepNames())) { error = "更新データの fa: " + error; return false; }
     if (hasUpdate) Trace(Utils::Format("  更新データの fa: %u ファイル", unsigned(update.FileCount())));
+    std::unique_ptr<rnd::JoinSource> joined;
+    if (hasUpdate && !JoinUpdate(base, update, baseSrc, updSrc, joined, error)) return false;
 
     prog.SetPhase("2/4 ランダム化（妖怪の表など）", 30, 100);
     rnd::FileStore store(base, hasUpdate ? &update : nullptr);
     // ゲームごとのランダマイザー（2 段の流れは同じ）
     std::unique_ptr<rnd::Yw2Randomizer> r2;
     std::unique_ptr<rnd::Yw1Randomizer> r1;
+    std::unique_ptr<rnd::Yw3Randomizer> r3;
     if (IsYw1()) r1.reset(new rnd::Yw1Randomizer(store, g_opt));
+    else if (IsYw3()) r3.reset(new rnd::Yw3Randomizer(store, g_opt));
     else r2.reset(new rnd::Yw2Randomizer(store, g_opt));
     {
         auto step = [&](const char *s) { prog.Step(s, 8); };
-        if (!(r1 ? r1->RunTables(step, error) : r2->RunTables(step, error))) return false;
+        if (!(r1 ? r1->RunTables(step, error) : r3 ? r3->RunTables(step, error) : r2->RunTables(step, error))) return false;
     }
 
     auto openRw = [&](const std::string &path, Handle &h) {
@@ -727,7 +760,7 @@ bool DoGenerate(std::string &error, std::string &report) {
 
     // 初回（または前回の fa が使えない時）: 元の fa を丸ごと書き出す
     if (!diff) {
-        const u64 need = baseSize + (16u << 20);
+        const u64 need = baseSize + (IsYw3() && hasUpdate ? updSize : 0) + (16u << 20);   // スキヤキは更新データの中身も入る
         const u64 freeB = SdFreeBytes() + u64(oldBase > 0 ? oldBase : 0) + u64(oldTmp > 0 ? oldTmp : 0) + u64(oldUpd > 0 ? oldUpd : 0);
         if (freeB < need) {
             error = Utils::Format("SD の空きが足りません\n必要: 約 %llu MB / 空き: 約 %llu MB", need >> 20, freeB >> 20);
@@ -751,7 +784,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     store.DropCache();
     store.SetOutputs(&ob, nullptr);
     auto step2 = [&](const char *s) { prog.Step(s, 5); };
-    if (!(r1 ? r1->RunInPlace(store, diff, step2, error) : r2->RunInPlace(store, diff, step2, error))) {
+    if (!(r1 ? r1->RunInPlace(store, diff, step2, error) : r3 ? r3->RunInPlace(store, diff, step2, error) : r2->RunInPlace(store, diff, step2, error))) {
         // 作業用の fa（.tmp）は残す。形は壊れていないので、次回は差分で短くやり直せる
         error += "\n（作業用の fa は残しました。次の生成は短時間で済みます）";
         return false;
@@ -772,9 +805,10 @@ bool DoGenerate(std::string &error, std::string &report) {
     bool jpNames = false;
     {
         std::string e;
-        jpNames = names.Load(store, r1 ? r1->View() : r2->View(), e);
+        jpNames = names.Load(store, r1 ? r1->View() : r3 ? r3->View() : r2->View(), e);
         if (!jpNames) Trace("  日本語の名前を読めなかった物は英語にしました: " + e);
         if (r1) r1->SetNames(&names);
+        else if (r3) r3->SetNames(&names);
         else r2->SetNames(&names);
     }
     // fa と同じく libctru の SD 操作で書く（CTRPF の File とは混ぜない）
@@ -797,6 +831,7 @@ bool DoGenerate(std::string &error, std::string &report) {
             };
             put((std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n").c_str());
             if (r1) r1->WriteLog(put);
+            else if (r3) r3->WriteLog(put);
             else r2->WriteLog(put);
             if (used) flush();
             FSFILE_Close(h);
@@ -804,7 +839,7 @@ bool DoGenerate(std::string &error, std::string &report) {
     }
     // 検索用ファイル: ランダム化した表がまだメモリにあるので、fa を読み直さずに書ける
     {
-        const rnd::GameView view = r1 ? r1->View() : r2->View();
+        const rnd::GameView view = r1 ? r1->View() : r3 ? r3->View() : r2->View();
         std::string e;
         size_t count = 0;
         // 日本語の名前が読めなかった時は鍵を変えておく（次の検索で作り直す）
@@ -868,14 +903,33 @@ std::string ValueText(const Item &it, int v) {
 
 bool Enabled(const Item &it) { return it.parent < 0 || kItems[it.parent].get(Opt()) != 0; }
 
-// 初代に無い項目は出さない（魂は無い。詰み防止はいつも入れる。仲間にできない妖怪の解禁はまだ）
+// 初代に無い項目は出さない（魂は無い。詰み防止はいつも入れる。仲間にできない妖怪の解禁はまだ）。
+// バスターズT はスキヤキだけ。スキヤキも詰み防止はいつも入れる
 bool Shown(const Item &it) {
+    const bool bt = std::strncmp(it.key, "bt", 2) == 0;   // バスターズT はスキヤキだけ
+    if (IsYw3()) return std::strcmp(it.key, "avoidBlocked") != 0;   // 詰み防止はいつも入れる（元の YW3 と同じ）
+    if (bt) return false;
     if (!IsYw1()) return true;
     return std::strcmp(it.key, "soul") != 0 && std::strcmp(it.key, "avoidBlocked") != 0 && std::strcmp(it.key, "unlockUnscoutable") != 0;
 }
 
 // 初代で中身の違う項目の説明（YKWrandomizer の YW1 の処理に合わせる）
 const char *Help(const Item &it) {
+    if (IsYw3()) {
+        static const struct { const char *key, *help; } kYw3[] = {
+            {"tribe", "妖怪の種族（イサマシ・ゴーケツ・エンマ・ハグレなど）を変える。\nランダム(進化連動): 進化した後も進化前と同じ種族"},
+            {"rarity", "レア妖怪かどうかを変える（1 割ほどがレアになる）。\nランダム(進化連動): 進化した後も進化前と同じ"},
+            {"baseStat", "入れ替え: HP・ちから・ようりょく・まもり・すばやさの並びを入れ替える\nランダム: YKWrandomizer と同じ（レア・レジェンドは高め）\nランダム(ランク準拠): 強さの合計はランクで決まり、配分だけランダム\n　（元のゲームのランクごとの平均から。上のランクほど必ず強い）"},
+            {"newEvolution", "進化しない妖怪の 2〜3 割ほどを 2 体ずつ組にして、新しく進化を付ける"},
+            {"wild", "草むらなどで出る妖怪を、マップごとに入れ替える。\n仲間にできる妖怪は、枠が足りればどこかのマップに出る\n（クエスト・合体で要る妖怪は決まった場所に出す）"},
+            {"soul", "どの妖怪からどの魂ができるかを入れ替える"},
+            {"legendary", "封印を解いて仲間にするレジェンド妖怪を選び直す\n（レジェンド・レジェンドミステリー・パイオニアのどれかになる）"},
+            {"unlockUnscoutable", "指名手配・黒服など、ボス以外で本来は仲間にできない妖怪を\n仲間にできるようにする（ボスは対象外）"},
+            {"shop", "お店の品物をランダムにする（大事なものは変えない。\nクエストで要る物は決まった店で売る）"},
+        };
+        for (const auto &h : kYw3) if (std::strcmp(it.key, h.key) == 0) return h.help;
+        return it.help;
+    }
     if (!IsYw1()) return it.help;
     static const struct { const char *key, *help; } kYw1[] = {
         {"rarity", "レア妖怪かどうかを変える（1 割ほどがレアになる）。\nランダム(進化連動): 進化した後も進化前と同じ"},
@@ -900,6 +954,7 @@ void PresetAllRandom() {
     o.seed = seed;
     o.tribe = o.rank = o.rarity = o.attribute = Mode::Follow;
     o.attack = o.technique = o.inspirit = o.soultimate = Mode::Follow;
+    o.btA = o.btX = o.btY = o.btSoultimate = o.btSkill = Mode::Follow;   // スキヤキだけ（ほかでは使わない）
     o.baseStat = StatMode::RankBased;
     o.drop = o.expCurve = o.skill = o.evolution = o.fusion = o.soul = true;
     o.scaleMoney = o.scaleExp = true;
@@ -1016,6 +1071,11 @@ static int RepairAttrFa(const std::string &path, int &fixed, std::string &error)
 }
 
 void RepairAttributes() {
+    if (IsYw3()) {
+        // スキヤキの属性ダメージの欄の形はまだ確かめていない（推測で書き換えない）
+        MessageBox("999ダメージバグを直す", "スキヤキはまだ対応していません")();
+        return;
+    }
     if (!(MessageBox("999ダメージバグを直す",
                      "ほかのランダマイザーで作った fa でストーリーを始めていて、\n"
                      "この 3gx に移った時の、妖術で 999 ダメージになるバグを直します。\n"
@@ -1076,6 +1136,7 @@ struct OriginalFa {
     Handle baseH = 0, updH = 0;
     std::unique_ptr<RomfsSource> baseSrc, updSrc;
     rnd::Arc0 base, update;
+    std::unique_ptr<rnd::JoinSource> joined;   // スキヤキ: 統合の fa の、更新データにだけあるファイルの読み先
     bool hasUpdate = false;
     ~OriginalFa() {
         if (baseH) FSFILE_Close(baseH);
@@ -1090,7 +1151,8 @@ struct OriginalFa {
         if (!base.Open(*baseSrc, error, keep)) { error = "本体の fa: " + error; return false; }
         if (hasUpdate) {
             updSrc.reset(new RomfsSource(updH, uo, us));
-            if (!update.Open(*updSrc, error, keep)) { error = "更新データの fa: " + error; return false; }
+            if (!update.Open(*updSrc, error, IsYw3() ? UpdateKeepNames() : keep)) { error = "更新データの fa: " + error; return false; }
+            if (!JoinUpdate(base, update, *baseSrc, *updSrc, joined, error)) return false;
         }
         return true;
     }
@@ -1815,8 +1877,8 @@ void FaTablesEntry(MenuEntry *) {
                                   kMode[a.NameMode() & 3], a.CrcLookup() ? "一致" : "不一致");
             int common = 0;
             for (const std::string &d : a.Folders()) if (d.find("map/common") != std::string::npos) common++;
-            if (IsYw1()) {
-                // 初代: 表は名前の頭で一番新しい版を使う
+            if (IsYw1() || IsYw3()) {
+                // 初代・スキヤキ: 表は名前の頭で一番新しい版を使う
                 rnd::FileStore fs(a, nullptr);
                 for (const char *t : {"chara_param", "chara_base"}) {
                     const std::string n = rnd::Yw1Randomizer::Latest(fs, "data/res/character/", t);
