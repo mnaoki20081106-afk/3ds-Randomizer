@@ -119,6 +119,9 @@ $(OUTPUT).3gx : $(OFILES)
 	@if $(PREFIX)nm $(word 1, $^) | grep -q __wrap__ZN18CTRPluginFramework4Icon10DrawFolder; then echo "folder icon: replaced"; else echo "folder icon: NOT replaced (DrawFolder not called from outside)"; fi
 	@if $(PREFIX)nm $(word 1, $^) | grep -q __wrap__ZNK18CTRPluginFramework6Window4DrawEv; then echo "menu band: added"; else echo "menu band: NOT added"; fi
 	@if grep -q 'libctrpf.a(KeyboardImpl' $(OUTPUT).map; then echo "japanese keyboard: NOT used (library KeyboardImpl linked)"; elif $(PREFIX)nm $(word 1, $^) | grep -q _RunJapanese; then echo "japanese keyboard: used"; else echo "japanese keyboard: NOT used"; fi
+	@echo "size: 3gx 本体（.o ごと、大きい順）"; $(PREFIX)size $(OFILES) | sort -k4 -n -r | head -25
+	@echo "size: 大きい関数・表（上位 30）"; $(PREFIX)nm -C --size-sort -S $(word 1, $^) | tail -30
+	@$(PREFIX)size $(word 1, $^)
 	@3gxtool -s -d $(word 1, $^) $(TOPDIR)/$(PLGINFO) $@
 
 -include $(DEPENDS)
