@@ -33,6 +33,18 @@ using rnd::Options;
 using rnd::StatMode;
 
 namespace {
+// 読み書き用の一時バッファ。使う間だけヒープから取る（3gx に常に置くと、生成に使えるメモリがその分減る）。
+// 取れなければ半分ずつ小さくして試す（最小 1KB）。n == 0 なら取れなかった
+struct TmpBuf {
+    u8 *p = nullptr;
+    u32 n = 0;
+    explicit TmpBuf(u32 want) {
+        for (u32 k = want; k >= 1024 && !p; k /= 2) if ((p = static_cast<u8 *>(std::malloc(k)))) n = k;
+    }
+    ~TmpBuf() { std::free(p); }
+    TmpBuf(const TmpBuf &) = delete;
+    TmpBuf &operator=(const TmpBuf &) = delete;
+};
 constexpr const char *kSettingsFile = "settings.txt";     // 3gx と同じフォルダ
 constexpr const char *kLogFile = "random_log.txt";
 // 3gx の置き場所（ゲームごと: /luma/plugins/<タイトル ID>）
@@ -328,12 +340,14 @@ void UpdateBand() {
 bool SdCrc(const std::string &path, u32 &crc, u64 &size) {
     Handle h;
     if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_READ, 0))) return false;
-    static u8 buf[4096];
+    TmpBuf tb(4096);
+    if (!tb.n) { FSFILE_Close(h); return false; }
+    u8 *const buf = tb.p;
     FSFILE_GetSize(h, &size);
     u32 c = 0xFFFFFFFFu;
     bool ok = true;
     for (u64 pos = 0; ok && pos < size;) {
-        const u32 n = u32(size - pos < sizeof buf ? size - pos : sizeof buf);
+        const u32 n = u32(size - pos < tb.n ? size - pos : tb.n);
         u32 got = 0;
         ok = R_SUCCEEDED(FSFILE_Read(h, &got, pos, buf, n)) && got == n;
         for (u32 i = 0; ok && i < n; i++) {
@@ -379,10 +393,11 @@ bool WriteIndexFile(const std::function<bool(rnd::Sink &, std::string &)> &write
         error = "検索用ファイルを作れません";
         return false;
     }
-    static u8 buf[4096];
-    bool ok;
-    {
-        SdSink sink(h, buf, sizeof buf);
+    TmpBuf tb(4096);
+    bool ok = tb.n != 0;
+    if (!ok) error = "検索用ファイルを書くメモリが足りません";
+    if (ok) {
+        SdSink sink(h, tb.p, tb.n);
         ok = write(sink, error) && sink.Flush();
         if (!ok && error.empty()) error = "検索用ファイルを書けません（SD の空きを確認してください）";
     }
@@ -832,16 +847,19 @@ bool DoGenerate(std::string &error, std::string &report) {
         SdDelete(logPath);
         Handle h;
         if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, logPath.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
-            static char chunk[4096];   // 小さく分けて書くと遅いので、4KB ずつまとめる（スタックには置かない）
+            TmpBuf tb(4096);   // 小さく分けて書くと遅いので、4KB ずつまとめる（スタックには置かない）
+            char *const chunk = reinterpret_cast<char *>(tb.p);
+            const size_t chunkSize = tb.n;
             size_t used = 0;
             u64 pos = 0;
             auto flush = [&]() { u32 w = 0; FSFILE_Write(h, &w, pos, chunk, u32(used), 0); pos += used; used = 0; };
             auto put = [&](const char *t) {
                 for (size_t n = std::strlen(t); n > 0;) {
-                    const size_t k = n < sizeof chunk - used ? n : sizeof chunk - used;
+                    if (!chunkSize) return;
+                    const size_t k = n < chunkSize - used ? n : chunkSize - used;
                     std::memcpy(chunk + used, t, k);
                     used += k; t += k; n -= k;
-                    if (used == sizeof chunk) flush();
+                    if (used == chunkSize) flush();
                 }
             };
             put((std::string("3ds-Randomizer ") + PLUGIN_VERSION + "\n\n" + SettingsSummary() + "\n").c_str());
@@ -1184,12 +1202,13 @@ bool SdCopy(const std::string &from, const std::string &to) {
     if (R_FAILED(FSUSER_OpenFile(&a, g_sdmc, fsMakePath(PATH_ASCII, from.c_str()), FS_OPEN_READ, 0))) return false;
     SdDelete(to);
     if (R_FAILED(FSUSER_OpenFile(&b, g_sdmc, fsMakePath(PATH_ASCII, to.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { FSFILE_Close(a); return false; }
-    static u8 buf[16 * 1024];
+    TmpBuf tb(16 * 1024);
+    u8 *const buf = tb.p;
     u64 size = 0, pos = 0;
     FSFILE_GetSize(a, &size);
-    bool ok = true;
+    bool ok = tb.n != 0;
     while (ok && pos < size) {
-        u32 n = u32(size - pos < sizeof buf ? size - pos : sizeof buf), got = 0, w = 0;
+        u32 n = u32(size - pos < tb.n ? size - pos : tb.n), got = 0, w = 0;
         ok = R_SUCCEEDED(FSFILE_Read(a, &got, pos, buf, n)) && got == n && R_SUCCEEDED(FSFILE_Write(b, &w, pos, buf, n, 0)) && w == n;
         pos += n;
     }
@@ -1329,10 +1348,11 @@ bool DoSaveSlot(int slot, const std::string &name, std::string &error) {
     SdDelete(outTmp);
     Handle oh;
     if (R_FAILED(FSUSER_OpenFile(&oh, g_sdmc, fsMakePath(PATH_ASCII, outTmp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { error = "保存ファイルを作れません"; return false; }
-    static u8 buf[16 * 1024];
-    bool ok;
-    {
-        SdSink sink(oh, buf, sizeof buf);
+    TmpBuf tb(16 * 1024);
+    bool ok = tb.n != 0;
+    if (!ok) error = "保存に使うメモリが足りません";
+    if (ok) {
+        SdSink sink(oh, tb.p, tb.n);
         prog.SetPhase("今の fa と比べています", 50, 1000);
         ok = rnd::SaveRandomization(store, of, header, sink, [&](size_t d, size_t n) { prog.Files(d, n); }, error) && sink.Flush();
         if (ok && R_FAILED(FSFILE_SetSize(oh, sink.Written()))) ok = false;
@@ -1426,9 +1446,11 @@ bool RenameSlot(int slot, const std::string &name, std::string &error) {
         SdDelete(tmp);
         Handle oh;
         if (R_FAILED(FSUSER_OpenFile(&oh, g_sdmc, fsMakePath(PATH_ASCII, tmp.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { error = "保存ファイルを作れません"; return false; }
-        static u8 buf[16 * 1024];
-        {
-            SdSink sink(oh, buf, sizeof buf);
+        TmpBuf tb(16 * 1024);
+        ok = tb.n != 0;
+        if (!ok) error = "名前の変更に使うメモリが足りません";
+        if (ok) {
+            SdSink sink(oh, tb.p, tb.n);
             ok = rnd::RewriteSaveHeader(src, header, sink, error) && sink.Flush();
             if (ok && R_FAILED(FSFILE_SetSize(oh, sink.Written()))) ok = false;
         }
@@ -1690,10 +1712,11 @@ bool DumpWrite(DumpState &st, const std::string &dir, const std::string &name, u
     }
     Handle h;
     if (R_FAILED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, path.c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) { st.skipped++; return false; }
-    static u8 buf[32 * 1024];
-    bool ok = true;
+    TmpBuf tb(32 * 1024);
+    u8 *const buf = tb.p;
+    bool ok = tb.n != 0;
     for (u32 pos = 0; ok && pos < size;) {
-        const u32 k = size - pos < sizeof buf ? size - pos : u32(sizeof buf);
+        const u32 k = size - pos < tb.n ? size - pos : tb.n;
         u32 w = 0;
         ok = read(pos, buf, k) && R_SUCCEEDED(FSFILE_Write(h, &w, pos, buf, k, 0)) && w == k;
         pos += k;

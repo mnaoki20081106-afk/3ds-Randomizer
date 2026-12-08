@@ -378,9 +378,10 @@ bool Yw2Randomizer::LoadYokais(std::string &error) {
         _evolutions.push_back(ev);
     }
 
-    Bytes *combine = _files->Get(kCombine);
+    Bytes *combine = _files->Need(kCombine, "合体の表", error);
+    if (!combine) return false;
     Table ct;
-    if (!combine || !ct.Find(*combine, kCombineMagic, kFusionSize)) { error = "合体の表が読めません"; return false; }
+    if (!ct.Find(*combine, kCombineMagic, kFusionSize)) { error = "合体の表の形が想定と違います"; return false; }
     _fusions.clear();
     for (int i = 0; i < ct.count; i++) {
         const uint8_t *f = combine->data() + ct.start + i * kFusionSize;
@@ -621,9 +622,10 @@ bool Yw2Randomizer::RandomizeSoul(std::string &error) {
 }
 
 bool Yw2Randomizer::RandomizeLegendary(std::string &error) {
-    Bytes *data = _files->Get(kLegend);
+    Bytes *data = _files->Need(kLegend, "レジェンドの表", error);
+    if (!data) return false;
     Table t;
-    if (!data || !t.Find(*data, kLegendMagic, kLegendSize)) { error = "レジェンドの表が読めません"; return false; }
+    if (!t.Find(*data, kLegendMagic, kLegendSize)) { error = "レジェンドの表の形が想定と違います"; return false; }
     for (Yokai &y : _yokais) y.isLegendary = false;
     std::vector<uint32_t> pool = Ids(true);
     for (int j = 0; j < t.count; j++) {
@@ -784,9 +786,10 @@ void Yw2Randomizer::RandomizeYokai() {
 }
 
 bool Yw2Randomizer::RandomizeStatic(std::string &error) {
-    Bytes *data = _files->Get(kCommonEnc);
+    Bytes *data = _files->Need(kCommonEnc, "固定妖怪の表", error);
+    if (!data) return false;
     Table t;
-    if (!data || !t.Find(*data, kEncMagic, kEncSize)) { error = "固定妖怪の表が読めません"; return false; }
+    if (!t.Find(*data, kEncMagic, kEncSize)) { error = "固定妖怪の表の形が想定と違います"; return false; }
     std::vector<uint32_t> scout = Ids(true), stat = Ids(false);
     for (int j = 0; j < t.count; j++) {
         uint8_t *e = data->data() + t.start + j * kEncSize;
