@@ -42,6 +42,8 @@ namespace App {
     void PresetClear();
     // 新しいシード
     void NewSeed();
+    // シードを数字で決める（次の 1 回の生成だけ、このシードを使う）
+    void FixSeed(u32 seed);
 
     // SD に生成済みの fa があれば、その大きさ（MB）。無ければ -1
     int GeneratedSizeMb();

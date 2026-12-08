@@ -74,7 +74,7 @@ void EnterPercent(const Item &it) {
 }
 
 void SeedMenu() {
-    Keyboard kb(Utils::Format("シード: %lu\n同じシード・同じ設定なら、同じ結果になります", (unsigned long)Opt().seed),
+    Keyboard kb(Utils::Format("シード: %lu\n生成するたびに新しいシードになります\n前と同じ結果を作り直す時は、そのシードを数字で入力\n（次の 1 回の生成だけ、そのシードを使います）", (unsigned long)Opt().seed),
                 {"新しいシードにする", "数字で入力する", "やめる"});
     const int r = kb.Open();
     if (r == 0) NewSeed();
@@ -82,7 +82,7 @@ void SeedMenu() {
         Keyboard num("シードを入力（0〜4294967295）");
         num.IsHexadecimal(false);
         u32 v = Opt().seed;
-        if (num.Open(v, v) == 0) { Opt().seed = v; Save(); }
+        if (num.Open(v, v) == 0) FixSeed(v);
     }
 }
 

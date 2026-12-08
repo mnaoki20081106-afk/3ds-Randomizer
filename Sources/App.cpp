@@ -75,6 +75,7 @@ constexpr const char *kFixSuffix = ".fixattr";   // 属性ダメージの修正�
 
 Options g_opt;
 bool g_loaded = false;
+bool g_seedFixed = false;   // シードを数字で入れた時だけ true（次の生成でそのシードを使う）
 u64 g_traceStart = 0;
 // 生成の途中経過（SD には書かない。失敗した時に画面に出す）と、生成中の空きメモリの最小値
 std::vector<std::string> g_trace;
@@ -185,6 +186,7 @@ void Load() {
         const std::string key = line.substr(0, eq);
         const unsigned long value = std::strtoul(line.c_str() + eq + 1, nullptr, 10);
         if (key == "seed") { g_opt.seed = u32(value); seedFound = true; continue; }
+        if (key == "seed_fixed") { g_seedFixed = value != 0; continue; }
         for (const Item &it : kItems)
             if (key == it.key) { int v = int(value); if (v >= 0 && v < ValueCount(it)) it.set(g_opt, v); }
     }
@@ -899,7 +901,7 @@ Options &Opt() {
 }
 
 void Save() {
-    std::string s = Utils::Format("seed=%lu\n", (unsigned long)Opt().seed);
+    std::string s = Utils::Format("seed=%lu\nseed_fixed=%d\n", (unsigned long)Opt().seed, g_seedFixed ? 1 : 0);
     for (const Item &it : kItems) s += Utils::Format("%s=%d\n", it.key, it.get(g_opt));
     SaveText(kSettingsFile, s);
 }
@@ -1011,7 +1013,14 @@ void NewSeed() {
     t *= 0xBF58476D1CE4E5B9ULL;
     t ^= t >> 32;
     g_opt.seed = u32(t) ? u32(t) : 1;
+    g_seedFixed = false;
     if (g_loaded) Save();
+}
+
+void FixSeed(u32 seed) {
+    Opt().seed = seed;
+    g_seedFixed = true;
+    Save();
 }
 
 int GeneratedSizeMb() {
@@ -1028,6 +1037,9 @@ int GeneratedSizeMb() {
 
 bool Generate() {
     Opt();
+    // 生成のたびに新しいシード。数字で入れたシードは、次の 1 回だけそのまま使う（前と同じ結果を作り直す用）
+    const bool fixedSeed = g_seedFixed;
+    if (!fixedSeed) NewSeed();
     // スキヤキ: 詰み防止は 5 章までしか確かめられていない（元にしたツールと同じ）
     const char *warn = IsYw3() ? "注意: スキヤキは 6 章以降、ストーリーで詰むおそれがあります\n" : "";
     if (!ui::UiMessage(Utils::Format("この設定で fa を作ります（シード %lu）\n変える項目: %d 個\n%s初回は 15 分ほど、2 回目からは短時間で終わります\n作った後は再起動で遊べます\nよろしいですか？",
@@ -1051,6 +1063,7 @@ bool Generate() {
     if (!ok) error = "SD を開けません";
     else ok = DoGenerate(error, report);
     if (ok) g_changedNow = true;
+    if (ok && fixedSeed) { g_seedFixed = false; Save(); }
     if (g_sdmc) UpdateBand();
     CloseSd();
     fsExit();
