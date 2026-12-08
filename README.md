@@ -67,7 +67,25 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
      - ユーザーの決定: 真打と同じ機能を全部入れる（魂・999 ダメージバグを直す・解禁も）＋ブシニャン T（バスターズT）の A・X・Y の技・ひっさつわざ・スキルを**追加**する
      - 魂: YKWrandomizer の YW3 には無い。真打は `skill/soul_config` の妖怪の番号を入れ替える（元の exe）。スキヤキの soul_config を zip で見て、同じ形と確かめてから作る
      - 機能を足す・外す時は必ずユーザーに言う（勝手に消さない）
-     - v0.2.61 で「名前の表を書き出す」に FixArea のマップ 12 個のフォルダを足した。スキヤキの zip 待ち
+     - v0.2.61 で「名前の表を書き出す」に FixArea のマップ 12 個のフォルダを足した
+- スキヤキ（日本版）の zip（v0.2.61 の書き出し）で確かめたこと
+  - 本体の yw_a.fa: 56080 ファイル・7536 フォルダ。更新データの yw_a.fa: 4286 ファイル・620 フォルダ
+  - **更新データにだけあるフォルダが 296 個**（data/character/ の新しいモデルなど）、書き出した範囲だけでも更新データにだけあるファイルが 33 個（event・shop_shpN023/N024/N034/N166・map/t404d01 の npcbin）
+    → 今の書き出し（本体の fa の並びに更新データの中身を入れる）では、これらが抜けた fa になる。Luma は本体・更新データの両方をこの fa に向けるので落ちるはず。
+      **本体と更新データを合わせた（和集合の）fa を書き出す仕組みが先に要る**（フォルダ表・ハッシュ表・ファイル表・名前表を作り直す）
+  - 表は更新データの fa にも同じ名前で入っている（chara_param_0.03.25 など）。FileStore は更新データの方を読むので、そのままでよい
+  - chara_param_0.03.25: CHARA_PARAM_INFO_LIST_BEG / 1156 件・値 41 個（YKWrandomizer の YW3 Charaparam の並びと同じ。25 番目が守り 0x5320D06F）。
+    属性ダメージの小数は無く、得意 16・苦手 17 が 1〜6 の番号。行動の割合 20・22・24・26 は整数。進化 CHARA_EVOLVE_INFO = [param, レベル] 39 件
+  - chara_base_0.03.25: CHARA_BASE_YOKAI_INFO 951 件・値 31 個（ランク 14・レア 15・レジェンド 16・種族 23・役割 26）
+  - battle_chara_param_0.03.25（値 10: お金 3・経験値 4・ドロップ 5〜8）・hackslash_chara_param_0.02c（値 20: スキル 3・ひっさつ 4・A 5・Y 6・X 7）
+  - レジェンド: character/dictionary_config の LEGEND_DATA_CONFIG 12 件・値 22 個（12 体とも chara_base のレジェンド。legend_config_0.01 は古い 8 件で使わない）
+  - 合体 combine_config_0.03.43（値 8・111 件。17 件目は FixArea の値と元から同じ）・ガシャ capsule_prize_config（CPSL_PRIZE_INFO 値 10、2 番目が妖怪かアイテム）
+  - マップ: map/<m>/<m>.pck の中に <m>_enc_0.01.cfg.bin（ENCOUNT_CHARA 値 8: param・レベル）と <m>_tbox_*.cfg.bin（REWARD_INFO_DATA 値 6、1 番目がアイテム）。どちらも読み書きで元と同じバイトに戻る
+  - ショップ: SHOP_CONFIG_INFO 値 11（1 番目が品物。値段 2 番目は 0 = アイテムの表の値段）。FixShop の品物は日本版でも同じ位置に元から入っている
+  - 魂: item_config の ITEM_SOUL_SRC_CHARA（689 件・値 1 個・chara_base の id・全部違う）= 魂ごとの元の妖怪。真打の魂（soul_config の妖怪の入れ替え）と同じ形にするなら、この並びを入れ替える
+  - YKWrandomizer の YW3 の番号（技・スキル・バスターズT・固定妖怪・解禁の 100 体/109 体・詰み対策）は日本版の表に全部ある。ただしスキル 0x5876010E だけ無い（候補から外す）
+  - 名前: 技 = skill_config の 3 番目 → skill_text_ja、スキル = skill/chara_ability の 1 番目 → chara_ability_text_ja、
+    バスターズT の技 = hackslash_technic の 1 番目 → hackslash_technic_text_ja、スキル = hackslash_chara_ability の 1 番目 → hackslash_chara_ability_text_ja（文字は [漢字/かな] のルビ付き）
 - 技などの英語名の表は `tools/gen/gen_ykw_tables.py` で YKWrandomizer の Common/*.cs から作る（`Sources/core/YkwTables.cpp`）
 
 ### 分かっていること
