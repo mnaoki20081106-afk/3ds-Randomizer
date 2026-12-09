@@ -150,7 +150,7 @@ PC 用の YKWrandomizer（日本語版 exe）の処理を 3gx に移したもの
   - 原因: 生成中のメモリ不足。v0.2.62（スキヤキ追加）で 3gx が 72KB 大きくなった分、空きが減った
   - 赤画面の流れ（CTRPF 0.7.4 のソースで確認）: メモリが取れず `abort()` → 画面を赤く光らせて `ThreadExit()` → OSD のフックを外してゲームを動かす → ゲームが外れたフックを呼んで `HookManager::GetAsmWrapper` の `svcBreak`
   - v0.2.68: App.cpp の static バッファ（約 92KB）を使う時だけ確保に
-  - v0.2.69: CTRPF が起動時に取る自分用の作業メモリ（`InitHeap`、1MB。ゲーム内のメモリ検索用）を `PatchProcess` で 192KB に小さくし、CTRPF のメモリ検索（チート探し）を使えないように（`AllowSearchEngine = false`。CTRPF はボタンを消さずにグレーにして、押しても反応しない。PluginMenuHome.cpp の `_searchBtn.Lock()`）。約 830KB が生成に回る。実機では未確認
+  - v0.2.69: CTRPF が起動時に取る自分用の作業メモリ（`InitHeap`、1MB。ゲーム内のメモリ検索用）を `PatchProcess` で 192KB に小さくし、CTRPF のメモリ検索（チート探し）を使えないように（`AllowSearchEngine = false`。CTRPF はボタンを消さずにグレーにして、押しても反応しない。PluginMenuHome.cpp の `_searchBtn.Lock()`）。約 830KB が生成に回る。**v0.2.70 の実機で、真打の生成が最後まで通り、ストーリーも進むことをユーザーが確認**
 
 ### コードの地図
 
