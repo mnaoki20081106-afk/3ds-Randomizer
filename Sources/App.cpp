@@ -71,6 +71,7 @@ void MarkTouched(rnd::FileStore &store) {
     else store.MarkTouched();
 }
 constexpr const char *kReadySuffix = ".ready";
+constexpr const char *kRemoveSuffix = ".remove";   // 「消す」を頼まれたが、ゲームが fa を開いていて消せなかった印（次の起動時に消す）
 constexpr const char *kFixSuffix = ".fixattr";   // 属性ダメージの修正を次の起動時にやる印（一時的）   // .tmp を次の起動時に入れ替える印
 
 Options g_opt;
@@ -332,7 +333,8 @@ volatile int g_band = int(BandState::Original);
 void UpdateBand() {
     const std::string path = Join(BaseDir(), FaName());
     const bool pending = SdFileSize(path + kReadySuffix) >= 0 && SdFileSize(path + ".tmp") > 0;
-    const bool now = pending || SdFileSize(path) > 0;
+    const bool removing = SdFileSize(path + kRemoveSuffix) >= 0;   // 次の起動時に消す
+    const bool now = pending || (SdFileSize(path) > 0 && !removing);
     BandState s;
     if (!now) s = g_bootApplied ? BandState::NextOriginal : BandState::Original;
     else s = (pending || g_changedNow || !g_bootApplied) ? BandState::NextApply : BandState::Applied;
@@ -624,6 +626,7 @@ bool FinishFa(const char *dir, bool &pending, std::string &error) {
     const std::string path = Join(dir, FaName()), tmp = path + ".tmp", mark = path + kReadySuffix;
     pending = false;
     SdDelete(mark);
+    SdDelete(path + kRemoveSuffix);   // 前に「消す」を頼まれていても、新しく作った fa は消さない
     Result r = RenameSd(tmp, path);
     if (R_FAILED(r)) {
         SdDelete(path);
@@ -1647,6 +1650,13 @@ void ApplyPendingFa() {
     fsInit();
     if (OpenSd()) {
         const std::string path = Join(BaseDir(), FaName()), tmp = path + ".tmp", mark = path + kReadySuffix;
+        // 「消す」を頼まれていたら、ゲームが fa を開く前に消す
+        for (const char *dir : {BaseDir(), UpdateDir()}) {
+            const std::string p = Join(dir, FaName());
+            if (SdFileSize(p + kRemoveSuffix) < 0) continue;
+            SdDelete(p);
+            if (SdFileSize(p) < 0) SdDelete(p + kRemoveSuffix);
+        }
         if (SdFileSize(mark) >= 0 && SdFileSize(tmp) > 0) {
             SdDelete(path);
             if (R_SUCCEEDED(RenameSd(tmp, path))) SdDelete(mark);
@@ -1670,15 +1680,27 @@ bool RemoveGenerated() {
     if (!(MessageBox("生成した fa を消す", "SD の " + std::string(FaName()) + "（本体・更新データ用）を消して、元のゲームに戻します。\nよろしいですか？",
                      DialogType::DialogYesNo))()) return false;
     fsInit();
-    int removed = 0;
+    int removed = 0, later = 0, failed = 0;
     if (OpenSd()) {
         for (const char *dir : {BaseDir(), UpdateDir()}) {
             const std::string p = Join(dir, FaName());
-            if (SdFileSize(p) >= 0) { SdDelete(p); removed++; }
             SdDelete(p + ".tmp");
             SdDelete(p + kReadySuffix);
             SdDelete(p + kFixSuffix);
+            if (SdFileSize(p) < 0) { SdDelete(p + kRemoveSuffix); continue; }
+            removed++;
+            SdDelete(p);
+            if (SdFileSize(p) < 0) { SdDelete(p + kRemoveSuffix); continue; }
+            // ゲームが起動時に開いた fa は、ゲーム中は消せない。印を置いて、次の起動時（ゲームが開く前）に消す
+            Handle h;
+            if (R_SUCCEEDED(FSUSER_OpenFile(&h, g_sdmc, fsMakePath(PATH_ASCII, (p + kRemoveSuffix).c_str()), FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+                FSFILE_Close(h);
+                later++;
+            } else {
+                failed++;
+            }
         }
+        g_changedNow = true;
         UpdateBand();
         CloseSd();
     }
@@ -1687,7 +1709,12 @@ bool RemoveGenerated() {
         MessageBox("生成した fa はありませんでした")();
         return false;
     }
-    Reboot::AskAndReboot("消しました。元のゲームに戻すには起動し直します。");
+    if (failed) {
+        MessageBox("生成した fa を消せませんでした（SD に書けません）")();
+        return false;
+    }
+    if (later) Reboot::AskAndReboot("ゲームが今の fa を使っているので、次の起動時に消します。\n元のゲームに戻すには起動し直します。");
+    else Reboot::AskAndReboot("消しました。元のゲームに戻すには起動し直します。");
     return true;
 }
 
@@ -1705,7 +1732,7 @@ struct DumpState {
     u64 bytes = 0;
     std::string madeDir;   // 最後に作ったフォルダ（同じフォルダのファイルが続くので、作るのはフォルダが変わった時だけ）
 };
-constexpr u64 kDumpTotal = 64ull << 20;
+constexpr u64 kDumpTotal = 512ull << 20;   // 全マップ・イベントも写すので大きめに
 constexpr u32 kDumpFile = 8u << 20;
 
 // SD に書く（read(位置, 先, 大きさ)）。失敗したら消す
