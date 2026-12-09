@@ -1743,6 +1743,9 @@ bool DumpWrite(DumpState &st, const std::string &dir, const std::string &name, u
 
 // 日本語化に要るフォルダか（文字の表と、名前の番号を持つ表）
 bool DumpWanted(const std::string &d) {
+    // スキヤキの 6 章以降の詰み対策を調べるため、イベント（data/event/ev00〜/ の下。ev_item・ev_mot は除く）も
+    const std::string ev = "data/event/ev";
+    if (d.compare(0, ev.size(), ev) == 0) return d.size() > ev.size() && d[ev.size()] != '_';
     const std::string res = "data/res/";
     if (d.compare(0, res.size(), res) != 0) return false;
     const std::string rest = d.substr(res.size());
@@ -1752,10 +1755,9 @@ bool DumpWanted(const std::string &d) {
     static const char *const kTables[] = {"character/", "battle/", "skill/", "item/", "hackslash/", "quest/", "event/", "sys/",
                                           "legend/", "capsule/", "shop/"};
     for (const char *t : kTables) if (rest == t) return true;
-    // スキヤキの詰み対策で書き換えるマップ（YKWrandomizer の FixArea）。中の pck で出現表の形を確かめるため
-    static const char *const kMaps[] = {"t104d07", "t104d01", "t109g00", "t104d05", "t401d01", "t102d03",
-                                        "t101d05", "t404d05", "t404d01", "t104i45", "t108d03", "t102g00"};
-    for (const char *m : kMaps) if (rest == std::string("map/") + m + "/") return true;
+    // マップは全部（NPC の会話・出現の条件に、クエストで連れてくる妖怪が入っている。中の pck に出現表）。
+    // スキヤキの 6 章以降の詰み対策で、どのマップで何を求めるかを調べるため
+    if (rest.compare(0, 4, "map/") == 0) return true;
     return false;
 }
 
